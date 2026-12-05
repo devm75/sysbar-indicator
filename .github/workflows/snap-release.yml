@@ -1,0 +1,43 @@
+name: Snap (build + publish to the Snap Store)
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write        # needed to attach the .snap to a GitHub release
+
+jobs:
+  snap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build the snap
+        id: build
+        uses: snapcore/action-build@v1
+
+      - name: Smoke test the built snap
+        run: |
+          sudo snap install --dangerous --classic "${{ steps.build.outputs.snap }}"
+          snap list sysbar-indicator
+          # the binary is on PATH via /snap/bin for classic snaps
+          /snap/bin/sysbar-indicator --version
+          sudo snap remove sysbar-indicator
+
+      - name: Publish to the Snap Store (stable)
+        uses: snapcore/action-publish@v1
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        with:
+          snap: ${{ steps.build.outputs.snap }}
+          release: stable
+
+      - name: Attach the .snap to the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.build.outputs.snap }}
+          generate_release_notes: true

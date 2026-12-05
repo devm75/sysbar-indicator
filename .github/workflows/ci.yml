@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-22.04, ubuntu-24.04 ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config \
+            libgtk-3-dev libayatana-appindicator3-dev libglib2.0-dev
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build (-Wall -Wextra -Werror)
+        run: cmake --build build --verbose
+
+      - name: Smoke test (headless snapshot)
+        run: ./build/sysbar-indicator --once
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysbar-indicator-${{ matrix.os }}
+          path: build/sysbar-indicator
+          if-no-files-found: error
+
+  metadata:
+    name: Validate desktop entry + AppStream metadata
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y appstream desktop-file-utils
+
+      - name: desktop-file-validate
+        run: |
+          desktop-file-validate data/io.github.devm75.SysbarIndicator.desktop
+          desktop-file-validate sysbar-indicator.desktop
+
+      - name: appstreamcli validate
+        run: appstreamcli validate --no-net data/io.github.devm75.SysbarIndicator.metainfo.xml

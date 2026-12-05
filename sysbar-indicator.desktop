@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Sysbar System Monitor
+GenericName=System Monitor
+Comment=Always-on network, RAM, GPU, power and disk metrics in the top bar
+Exec=sysbar-indicator
+Icon=network-transmit-receive
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3
+Categories=System;Monitor;

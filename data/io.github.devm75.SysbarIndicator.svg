@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Sysbar Indicator icon: two throughput arrows (down/up) on a dark tile. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"
+     viewBox="0 0 128 128" version="1.1">
+  <title>Sysbar Indicator</title>
+
+  <!-- rounded background tile -->
+  <rect x="4" y="4" width="120" height="120" rx="26" ry="26"
+        fill="#1f2430"/>
+
+  <!-- download arrow (pointing down) -->
+  <g fill="none" stroke="#57c7a8" stroke-width="10"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 44,32 L 44,88"/>
+    <path d="M 30,74 L 44,88 L 58,74"/>
+  </g>
+
+  <!-- upload arrow (pointing up) -->
+  <g fill="none" stroke="#e0a33c" stroke-width="10"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 84,96 L 84,40"/>
+    <path d="M 70,54 L 84,40 L 98,54"/>
+  </g>
+</svg>

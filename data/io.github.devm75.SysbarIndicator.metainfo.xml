@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.devm75.SysbarIndicator</id>
+
+  <name>Sysbar Indicator</name>
+  <summary>Network, RAM, GPU, power and disk metrics in the GNOME top bar</summary>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <developer id="io.github.devm75">
+    <name>devm75</name>
+  </developer>
+
+  <description>
+    <p>
+      An always-on system monitor that lives in the GNOME top bar, next to the
+      Wi-Fi, battery and system indicators. All values are refreshed once per
+      second and shown in one compact label:
+    </p>
+    <p>
+      Example output:
+      <code>↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%</code>
+    </p>
+    <ul>
+      <li>Network throughput (download/upload) from /proc/net/dev</li>
+      <li>RAM used/total and percentage from /proc/meminfo</li>
+      <li>GPU utilisation via NVML, nvidia-smi, amdgpu or Intel sysfs</li>
+      <li>Power draw: CPU package power (RAPL) plus GPU power, or battery telemetry</li>
+      <li>Filesystem usage for one or more mounts (default: /)</li>
+    </ul>
+    <p>
+      It runs without root privileges, never touches the network and sends no
+      telemetry. Missing or unreadable sources degrade to "N/A" instead of
+      failing. A tooltip and menu entry expose the full-precision details.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.devm75.SysbarIndicator.desktop</launchable>
+  <provides>
+    <binary>sysbar-indicator</binary>
+  </provides>
+
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+  </categories>
+
+  <keywords>
+    <keyword>system monitor</keyword>
+    <keyword>network speed</keyword>
+    <keyword>ram</keyword>
+    <keyword>gpu</keyword>
+    <keyword>power</keyword>
+    <keyword>indicator</keyword>
+  </keywords>
+
+  <url type="homepage">https://github.com/devm75/sysbar-indicator</url>
+  <url type="bugtracker">https://github.com/devm75/sysbar-indicator/issues</url>
+  <url type="vcs-browser">https://github.com/devm75/sysbar-indicator</url>
+
+  <!-- Add real screenshots before publishing (PNG/JPEG, >= 800x480, uploaded
+       to the repository or the Snap Store dashboard):
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The label in the GNOME top bar</caption>
+      <image>https://raw.githubusercontent.com/devm75/sysbar-indicator/main/data/screenshot-label.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Tooltip with the full breakdown</caption>
+      <image>https://raw.githubusercontent.com/devm75/sysbar-indicator/main/data/screenshot-tooltip.png</image>
+    </screenshot>
+  </screenshots>
+  -->
+
+  <releases>
+    <release version="1.0.0" date="2026-12-05">
+      <description>
+        <p>First public release: network, RAM, GPU, power and storage metrics
+           in the top bar, with graceful N/A fallbacks.</p>
+      </description>
+    </release>
+  </releases>
+
+  <content_rating type="oars-1.1"/>
+</component>

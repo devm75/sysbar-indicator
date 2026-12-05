@@ -1,0 +1,25 @@
+# Build output
+build/
+build-*/
+*.o
+*.a
+*.so
+
+# Snapcraft
+*.snap
+*.snapcraft/
+snap/.snapcraft/
+parts/
+stage/
+prime/
+/snap/local/*.snap
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Local run artefacts
+*.log

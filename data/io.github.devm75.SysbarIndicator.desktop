@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Sysbar Indicator
+GenericName=System Monitor
+Comment=Network, RAM, GPU, power and disk metrics in the GNOME top bar
+Exec=sysbar-indicator
+Icon=io.github.devm75.SysbarIndicator
+Terminal=false
+StartupNotify=false
+Categories=System;Monitor;
+Keywords=monitor;system;network;ram;memory;gpu;power;watts;disk;indicator;topbar;
+X-GNOME-UsesNotifications=false

@@ -1,0 +1,548 @@
+# sysbar-indicator
+
+A tiny **always-on system monitor for the GNOME top bar**, written in **C11**
+with **GTK3 + Ayatana AppIndicator3** (StatusNotifierItem). It works on
+**Wayland and X11** sessions, needs **no root at runtime**, opens **no window**
+and touches the network **not at all** — it only reads `/proc`, `/sys` and
+runs `statvfs()` once per second.
+
+```
+↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%
+```
+
+* **Network** — download/upload throughput (B/s … GB/s) from `/proc/net/dev`
+* **RAM** — used/total in GB + percent from `/proc/meminfo`
+* **GPU** — percent busy (NVIDIA NVML → `nvidia-smi` → amdgpu → i915/Xe → `N/A`)
+* **Power** — watts drawn (CPU RAPL + GPU power → battery fallback → `N/A`)
+* **Storage** — used/total in GB + percent via `statvfs()` (default `/`,
+  configurable list)
+
+Every source degrades gracefully: if something is missing, unreadable or
+root-only, the field shows `N/A` and the process keeps running.
+
+---
+
+## 1. Install the build dependencies (Ubuntu 26.10 "Stonking Stingray")
+
+```bash
+sudo apt update
+sudo apt install build-essential cmake pkg-config \
+                 libgtk-3-dev libayatana-appindicator3-dev libglib2.0-dev
+```
+
+Optional, only if you have an NVIDIA GPU and want to avoid spawning
+`nvidia-smi` once per second (gives NVML-based GPU utilisation **and** power):
+
+```bash
+sudo apt install libnvidia-ml-dev
+```
+
+Notes for 26.10:
+
+* `libglib2.0-dev` pulls in `libgio-2.0-dev`, which now carries the actual
+  GLib headers.
+* `libayatana-appindicator3-dev` provides pkg-config name
+  `ayatana-appindicator3-0.1`, header
+  `<libayatana-appindicator/app-indicator.h>` and version **0.5.94**.
+  The CMake build also falls back to the old `appindicator3-0.1` name.
+* Nothing X11-specific is used; the same binary runs on a Wayland session.
+
+## 2. Build
+
+```bash
+cmake -B build
+cmake --build build
+```
+
+The binary is `build/sysbar-indicator`, compiled with
+`-std=gnu11 -Wall -Wextra -Werror` — the build is expected to be completely
+warning-free.
+
+Useful CMake options (bake non-defaults into the binary):
+
+```bash
+cmake -B build -DSYSBAR_NET_IFACE=wlp8s0 -DSYSBAR_STORAGE_MOUNTS="/,/home"
+```
+
+## 3. Run
+
+```bash
+./build/sysbar-indicator            # start the indicator (stays in foreground)
+./build/sysbar-indicator --once      # print one snapshot to stdout, no GUI
+./build/sysbar-indicator --debug     # + diagnostics on stderr
+./build/sysbar-indicator --help
+```
+
+Install system-wide (puts the binary in `~/.local/bin` style prefixes):
+
+```bash
+sudo cmake --install build                     # /usr/local/bin + /usr/local/share/applications
+# or, unprivileged:
+cmake --install build --prefix ~/.local
+```
+
+## 4. Keep it running: autostart
+
+The shipped `sysbar-indicator.desktop` is an autostart entry
+(`NoDisplay=true`, `X-GNOME-Autostart-enabled=true`):
+
+```bash
+mkdir -p ~/.config/autostart
+cp sysbar-indicator.desktop ~/.config/autostart/
+```
+
+Log out/in (or start it once by hand) and the label appears next to the
+Wi-Fi / battery / system indicators.
+
+Alternatively, a systemd **user** unit (`~/.config/systemd/user/sysbar-indicator.service`):
+
+```ini
+[Unit]
+Description=Sysbar system monitor (GNOME top bar)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/sysbar-indicator
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now sysbar-indicator.service
+```
+
+The process handles `SIGINT`/`SIGTERM` (and the **Quit** menu entry) by
+quitting the GTK main loop and freeing everything it allocated.
+
+---
+
+## 5. GNOME / AppIndicator note
+
+Ubuntu ships `gnome-shell-extension-appindicator` and enables it by default, so
+StatusNotifierItem indicators appear in the top bar (right of the system
+indicators). If you are on a stock GNOME that disabled it:
+
+```bash
+sudo apt install gnome-shell-extension-appindicator
+gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
+# then log out / log in (Wayland cannot restart the shell in place)
+```
+
+The text next to the icon comes from `app_indicator_set_label()`, together with
+a fixed-width *guide* string
+(`↓ 9999M ↑ 9999M  |  RAM 99/99G 99%  |  GPU 99%  |  PWR ~999W  |  DSK 9999/9999G 99%`)
+so the top bar does not jump when the numbers grow. The full-precision
+breakdown is set as the indicator **title** (GNOME shows it as a tooltip) and
+in the right-click menu; indicators built against libayatana ≥ 0.6 also get a
+native StatusNotifierItem tooltip (KDE/Plasma, waybar, …).
+
+If your shell build refuses to render labels, the tooltip/title and the menu
+still work, and you can verify the numbers with `sysbar-indicator --once`.
+
+## 6. GPU sources & notes
+
+Tried in this order, first hit wins:
+
+| Source | Utilisation | Power | Notes |
+|---|---|---|---|
+| NVIDIA **NVML** (build-time optional) | `nvmlDeviceGetUtilizationRates` | `nvmlDeviceGetPowerUsage` (mW→W) | needs `libnvidia-ml-dev` at build time; cheapest, no child process |
+| `nvidia-smi` | `--query-gpu=utilization.gpu` | `--query-gpu=power.draw` | one combined child process per tick (~50–100 ms), retried only every 60 s when absent |
+| AMD **amdgpu** sysfs | `/sys/class/drm/card*/device/gpu_busy_percent` | `.../hwmon/hwmon*/power1_average` (µW→W) | no extra packages |
+| Intel **i915/Xe** sysfs | `gt_cur_freq_mhz` / `gt_RP0_freq_mhz`, or `tile0/gt0/freq0/act_freq` / `max_freq` | – | utilisation is approximated by GT clock; Intel has no `gpu_busy_percent` |
+| none | `GPU N/A` | – | still runs |
+
+## 7. Power sources — read this before trusting the numbers
+
+**A desktop has no wall-power sensor.** What is shown is the *best available*
+component power, never the total plug draw:
+
+1. **CPU package power (RAPL)** — `/sys/class/powercap/intel-rapl:0/energy_uj`
+   (or `amd-rapl:0`); watts = ΔµJ / Δt / 10⁶. Sub-zones (`intel-rapl:0:0`) are
+   deliberately ignored to avoid double counting, and counter wrap at
+   `max_energy_range_uj` is handled.
+   **Caveat: `energy_uj` is mode `0400` on most kernels, i.e. root-only.**
+   Then RAPL is simply unavailable → `N/A`, no error, no crash. If you want it:
+   `sudo chmod a+r /sys/class/powercap/intel-rapl:0/energy_uj` (not persistent;
+   a udev rule is needed for a permanent fix).
+2. **GPU power draw** — NVML / `nvidia-smi` / amdgpu hwmon (no root needed).
+3. **Estimate** — CPU + GPU are summed and labelled `PWR ~NNW`.
+   This excludes fans, disks, RAM, VRM and PSU losses: it is **not** wall power.
+4. **Laptop battery fallback** — `/sys/class/power_supply/BAT*/power_now`
+   (µW→W), else `current_now * voltage_now` (µA·µV→W). The label then becomes
+   `BAT 87% 12W`; `capacity` and `status` (Charging/Discharging/Full) are shown
+   in the tooltip and menu.
+5. Otherwise `PWR N/A`.
+
+The tooltip/menu always tells you which source was used, e.g.
+`CPU 35.2 W (intel-rapl:0) + GPU 120.4 W (NVML) = ~155.6 W estimate (...)`
+or `GPU 17.8 W (nvidia-smi) only; CPU power unreadable (RAPL is root-only…)`.
+
+## 8. Configuring the metrics
+
+Three ways, most specific first:
+
+```bash
+# 1) command line (per run)
+sysbar-indicator --iface wlp8s0 --mounts "/,/home"
+
+# 2) environment
+SYSBAR_IFACE=all SYSBAR_MOUNTS="/,/mnt/models" SYSBAR_DEBUG=1 sysbar-indicator
+
+# 3) baked in at compile time
+cmake -B build -DSYSBAR_NET_IFACE=wlp8s0 -DSYSBAR_STORAGE_MOUNTS="/,/home"
+# equivalent raw defines: -DNET_IFACE='"wlp8s0"' -DSTORAGE_MOUNTS='"/,/home"'
+```
+
+* **Interface selection** (`--iface`, default auto): configured interface →
+  interface used on the previous tick → interface of the default route in
+  `/proc/net/route` (destination `00000000`, lowest metric) → first
+  non-loopback interface → sum of all non-loopback interfaces (`ALL`).
+  `--iface all` forces the aggregate. `lo` is always skipped, deltas are
+  clamped so counter resets never produce negative rates, and the very first
+  sample shows `--`.
+* **Storage mounts** (`--mounts`, default `/`): comma-separated list, each one
+  `statvfs()`-ed; the first readable mount is shown in the bar, all of them in
+  the tooltip/menu. Nonexistent or unmounted paths are skipped (`DSK N/A`) —
+  no warning spam.
+  `G` means GiB (1024³, the `df -h` convention).
+
+## 9. What the label contains
+
+Segments are separated by `  |  ` — two spaces on each side of the bar — so
+every field reads as its own group while the whole label still fits comfortably
+in the top bar:
+
+```
+↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%
+```
+
+| Segment | Meaning | Fallback |
+|---|---|---|
+| `↓ …  ↑ …` | download / upload throughput (one space inside the pair) | `↓ -- ↑ --` until a first delta exists |
+| `RAM used/totalG %` | `MemTotal − MemAvailable` | `RAM N/A` |
+| `GPU %` | GPU busy | `GPU N/A` |
+| `PWR ~W` / `BAT % W` | CPU+GPU estimate, or battery power | `PWR N/A` |
+| `DSK used/totalG %` | first readable mount | `DSK N/A` |
+
+The separator lives in exactly one place — `#define SYSBAR_LABEL_SEP "  |  "`
+in `src/main.c` — and `SYSBAR_LABEL_GUIDE` is assembled from the same macro, so
+widening it (for example to `"   |   "`) keeps the reserved width, and with it
+the stable layout, in sync automatically.
+
+Refresh interval: `TICK_SECONDS` (1 s) via `g_timeout_add_seconds()`.
+If you need a slower cadence, build with `-DSYSBAR_TICK_SECONDS=2`.
+
+## 10. Troubleshooting
+
+```bash
+# are the dev packages + pkg-config names visible?
+pkg-config --modversion gtk+-3.0 ayatana-appindicator3-0.1
+pkg-config --cflags ayatana-appindicator3-0.1
+
+# is the indicator host running? (needs a session bus)
+gnome-extensions list | grep -i appindicator     # or: gnome-extensions info appindicatorsupport@rgcjonas.gmail.com
+busctl --user list | grep -i StatusNotifierWatcher
+
+# what does the app itself see?
+./build/sysbar-indicator --once --debug
+
+# network counters
+cat /proc/net/dev ; cat /proc/net/route
+
+# power
+cat /sys/class/powercap/*/energy_uj          # Permission denied => root-only
+cat /sys/class/powercap/intel-rapl:0/max_energy_range_uj
+ls /sys/class/power_supply                   # BAT0.. on laptops
+cat /sys/class/power_supply/BAT0/power_now
+
+# gpu
+nvidia-smi --query-gpu=utilization.gpu,power.draw --format=csv,noheader,nounits
+ls /sys/class/drm/card*/device/gpu_busy_percent
+ls /sys/class/drm/card*/device/hwmon/*/power1_average
+
+# storage
+df -h / /home ; stat -f -c '%S %b %a %f' /
+```
+
+Symptom → cause:
+
+* *Nothing appears in the top bar* — the AppIndicator shell extension is not
+  enabled (section 5), or you are not in a graphical session with
+  `DBUS_SESSION_BUS_ADDRESS` set.
+* *Icon but no text* — the shell extension does not render labels on your
+  build; the title tooltip and menu still work, `--once` proves the data.
+* *`GPU N/A`* — no NVML/`nvidia-smi`/amdgpu/i915 source (VM, or a driver
+  without sysfs counters).
+* *`PWR N/A`* — RAPL is root-only and there is no GPU power sensor nor a
+  battery.
+* *`DSK N/A`* — the configured mount does not exist in this namespace
+  (e.g. a flatpak/snap sandbox or an unmounted `/mnt/models`).
+* *Build fails on `app_indicator_set_*`* — either the `-dev` package is
+  missing or a different pkg-config name is used; the CMake file already
+  falls back to `appindicator3-0.1`.
+* *`libayatana-appindicator-WARNING **: … is deprecated`* printed once on
+  stderr at startup — harmless: libayatana-appindicator 0.5.94 (the version in
+  26.10) announces that upstream now prefers `libayatana-appindicator-glib`.
+  The GTK3 API used here is still the supported one for GTK3 applications.
+  Redirect stderr if it bothers you: `sysbar-indicator 2>/dev/null`.
+
+## 11. Applying a source change (rebuild + restart)
+
+The running process keeps executing the *old* binary image even after the file
+is replaced, so a changed `src/*.c` needs a rebuild **and** a restart:
+
+```bash
+cd ~/Desktop/Ubuntu_Performance_info
+cmake --build build                       # incremental: only changed files recompile
+./build/sysbar-indicator --once           # sanity-check the new output first
+pkill -f -x './build/sysbar-indicator'    # SIGTERM is handled gracefully (or menu → Quit)
+setsid ./build/sysbar-indicator >/tmp/sysbar.log 2>&1 &
+pgrep -af -x './build/sysbar-indicator'   # expect exactly one instance
+```
+
+Notes:
+
+* `pkill sysbar-indicator` / `pkill -x sysbar-indicator` fails ("pattern …
+  longer than 15 characters") because the kernel truncates process names;
+  use `-f` (match the full command line) — with `-x` so it cannot match your
+  own shell.
+* Two instances = two identical labels in the bar; kill the older PID
+  (`ps -eo pid,lstart,args | grep '[s]ysbar-indicator'`).
+* Installed system-wide? Re-run the install step too:
+  `sudo cmake --install build` (or `cmake --install build --prefix ~/.local`).
+* Using the autostart entry or the systemd user unit? They pick up the new
+  binary automatically on the next login / `systemctl --user restart
+  sysbar-indicator`.
+
+## 12. Packaging as a proper application
+
+An "app" — something the desktop, App Center or the Snap Store can identify —
+needs four things, all of which now live in `data/`:
+
+| File | Purpose |
+|---|---|
+| `data/io.github.devm75.SysbarIndicator.desktop` | visible application entry (`Exec=sysbar-indicator`, `Icon=io.github.devm75.SysbarIndicator`) |
+| `data/io.github.devm75.SysbarIndicator.svg` | app/store icon (hicolor, scalable) |
+| `data/io.github.devm75.SysbarIndicator.metainfo.xml` | AppStream metadata: summary, description, licence, categories, release notes (App Center and the Snap Store page read this) |
+| `sysbar-indicator.desktop` | separate **autostart** entry (`NoDisplay=true`) so it runs at login |
+
+Install layout after `sudo cmake --install build` (prefix `/usr/local`):
+
+```
+bin/sysbar-indicator
+share/applications/io.github.devm75.SysbarIndicator.desktop
+share/icons/hicolor/scalable/apps/io.github.devm75.SysbarIndicator.svg
+share/metainfo/io.github.devm75.SysbarIndicator.metainfo.xml
+etc/xdg/autostart/sysbar-indicator.desktop
+```
+
+Refresh the desktop caches after a manual install (usually not required):
+
+```bash
+sudo update-desktop-database /usr/local/share/applications
+sudo gtk-update-icon-cache -f -t /usr/local/share/icons/hicolor
+sudo appstreamcli refresh --source=os --force 2>/dev/null || true
+```
+
+**One identity to set:** the app id is `io.github.devm75.SysbarIndicator`. If
+your GitHub handle is not `devm75`, rename it everywhere in one go:
+
+```bash
+cd ~/Desktop/Ubuntu_Performance_info
+OLD=devm75 NEW=yourhandle
+
+# 1) rename the three data/ files
+for f in data/*io.github."$OLD".*; do mv "$f" "${f/$OLD/$NEW}"; done
+
+# 2) update every reference (desktop Icon=, metainfo id/developer/URLs,
+#    CMakeLists SYSBAR_APP_ID, snapcraft common-id/desktop, pick_icon(), README)
+grep -rlZ "$OLD" --exclude-dir=build --exclude-dir=.git . \
+  | xargs -0 sed -i "s/io\.github\.$OLD/io.github.$NEW/g; s/github\.com\/$OLD/github.com\/$NEW/g; s/\"$OLD\"/\"$NEW\"/g"
+
+cmake --build build          # rebuild: the id is used by pick_icon()
+```
+
+Expected validator output (both here and in CI):
+
+* `appstreamcli validate` → **successful**; with `--pedantic` it also mentions
+  `cid-contains-uppercase-letter`, which is normal for desktop-style CamelCase
+  IDs (`org.gnome.Builder` has the same note) and can be ignored.
+* `desktop-file-validate` → silent, exit 0.
+
+## 13. Publishing on GitHub
+
+```bash
+cd ~/Desktop/Ubuntu_Performance_info
+git init -b main
+git add .
+git commit -m "sysbar-indicator 1.0.0: GNOME top-bar system monitor"
+
+# option A: GitHub CLI (recommended)
+sudo apt install gh          # or https://cli.github.com
+gh auth login
+gh repo create sysbar-indicator --public --source=. --remote=origin --push
+
+# option B: plain git
+git remote add origin git@github.com:devm75/sysbar-indicator.git
+git push -u origin main
+```
+
+Then tag the first release — the tag triggers the Snap workflow, which builds
+the snap, smoke-tests it, uploads it to the Snap Store and attaches it to the
+GitHub release:
+
+```bash
+git tag -a v1.0.0 -m "sysbar-indicator 1.0.0"
+git push origin v1.0.0
+gh release create v1.0.0 --generate-notes      # optional: nicer release page
+```
+
+What CI does (`.github/workflows/`):
+
+* `ci.yml` — on every push/PR: builds on Ubuntu 22.04 + 24.04 with
+  `-Wall -Wextra -Werror`, runs `sysbar-indicator --once` as a smoke test,
+  validates the desktop entry and the AppStream metadata, uploads the binary.
+* `snap-release.yml` — on `v*` tags: `snapcore/action-build` → local install
+  test → `snapcore/action-publish` (stable) → attaches the `.snap` to the
+  GitHub release.
+
+Repository housekeeping worth doing once: description ("Always-on network /
+RAM / GPU / power / disk indicator for the GNOME top bar"), topics
+`gnome`, `gtk3`, `appindicator`, `system-monitor`, `c`, `ubuntu`, and
+*Settings → Actions → General → Workflow permissions: read and write*.
+
+## 14. Publishing to the Ubuntu Store (Snap Store)
+
+The "Ubuntu Store" is the **Snap Store** (App Center in 26.10 is a Snap Store
+client), and `snap/snapcraft.yaml` is ready for it. `confinement: classic` is
+deliberate: a system monitor must read `/proc/net/dev`, `/proc/meminfo`,
+`/sys/class/drm/*`, `/sys/class/powercap/*`, `statvfs()` of arbitrary mounts and
+call `nvidia-smi` — none of which a strictly confined snap can do completely.
+
+```bash
+sudo snap install snapcraft --classic
+snapcraft login
+snap info sysbar-indicator          # is the name still free?
+snapcraft register sysbar-indicator # global and permanent; pick another if taken
+
+# build + test locally
+snapcraft pack                                    # sysbar-indicator_1.0.0_amd64.snap
+sudo snap install --dangerous --classic ./sysbar-indicator_1.0.0_amd64.snap
+sysbar-indicator --once
+sudo snap remove sysbar-indicator
+
+# publish
+snapcraft upload --release=stable ./sysbar-indicator_1.0.0_amd64.snap
+snapcraft status sysbar-indicator
+```
+
+* **Classic review:** classic snaps are manually reviewed (typically 1–3 days).
+  In the "reason for classic confinement" field paste something like:
+  *"Reads /proc/net/dev, /proc/meminfo, /sys/class/drm, /sys/class/powercap and
+  arbitrary mount points, and executes the host's nvidia-smi, to display system
+  metrics. No privileged operations, no network access."*
+* **Store listing:** <https://dashboard.snapcraft.io> → your snap → add
+  screenshots (≥ 1280×720), choose the category *System*, set contact and
+  licence (MIT), and reuse the description from `snapcraft.yaml`.
+* **Automation:** create a scoped store credential and store it as the
+  `SNAPCRAFT_STORE_CREDENTIALS` secret in GitHub:
+
+  ```bash
+  snapcraft export-login --snaps=sysbar-indicator \
+      --acls=package_push --channels=stable login.txt
+  gh secret set SNAPCRAFT_STORE_CREDENTIALS < login.txt && rm login.txt
+  ```
+
+* **Test in `candidate` first:** `snapcraft upload --release=candidate …`, check
+  with `sudo snap install --candidate sysbar-indicator`, then
+  `snapcraft release sysbar-indicator <revision> stable`.
+* **Version bumps:** update `version:` in `snap/snapcraft.yaml` (or switch it to
+  `version: git` so it follows the git tag) and add a
+  `<release version="…" date="…">` block to the metainfo.
+
+### Strict-confinement variant (broader installability)
+
+Replace the confinement block of `snap/snapcraft.yaml` with:
+
+```yaml
+confinement: strict
+apps:
+  sysbar-indicator:
+    command: usr/bin/sysbar-indicator
+    desktop: usr/share/applications/io.github.devm75.SysbarIndicator.desktop
+    extensions: [ gnome ]
+    plugs: [ desktop, home, network-observe, system-observe, hardware-observe ]
+parts:
+  sysbar-indicator:
+    plugin: cmake
+    source: .
+    build-packages: [ build-essential, pkg-config, libgtk-3-dev,
+                      libayatana-appindicator3-dev, libglib2.0-dev ]
+    stage-packages: [ libayatana-appindicator3-1 ]
+```
+
+Trade-offs: no `nvidia-smi`/NVML inside the sandbox (`GPU N/A` on NVIDIA), no
+RAPL exposure (`PWR N/A` on desktops), and `statvfs()` limited to `$HOME` plus
+exposed paths. AMD/Intel GPU sysfs keeps working via `hardware-observe`.
+
+
+### Other channels (optional)
+
+* **PPA + `.deb`** — the classic Ubuntu route: add `debian/` packaging (or use
+  `checkinstall`/`dpkg-buildpackage`), upload to a Launchpad PPA. It then shows
+  up in `apt` and in App Center as an apt application. Best when you want the
+  binary installed system-wide with normal package management.
+* **Flathub** — the widest app-store reach on Linux. It needs a different
+  sandbox (`org.gnome.Platform` runtime + `--filesystem=/proc,/sys:ro` style
+  overrides), so treat it like the strict-snap variant above.
+
+## 15. Files
+
+```
+CMakeLists.txt                                    build + install rules (C11, -Werror)
+LICENSE                                           MIT
+src/main.c                                        GTK3/AppIndicator UI, label, CLI
+src/stats.h                                       data structures, tunables, formatting
+src/stats.c                                       collectors: net, mem, gpu, power, storage
+data/io.github.devm75.SysbarIndicator.desktop     application entry (visible)
+data/io.github.devm75.SysbarIndicator.svg         icon (hicolor, scalable)
+data/io.github.devm75.SysbarIndicator.metainfo.xml AppStream metadata
+sysbar-indicator.desktop                          autostart entry (NoDisplay=true)
+snap/snapcraft.yaml                               Snap Store packaging (classic)
+.github/workflows/ci.yml                          build + metadata validation
+.github/workflows/snap-release.yml                snap build, store upload, GH release
+.gitignore                                        build/, *.snap, parts/, stage/, prime/
+README.md                                         this file
+```
+
+## 16. Verification (copy & paste)
+
+```bash
+sudo apt install build-essential cmake pkg-config \
+                 libgtk-3-dev libayatana-appindicator3-dev libglib2.0-dev
+cmake -B build
+cmake --build build                      # zero warnings, -Werror enforced
+./build/sysbar-indicator --once           # one snapshot on stdout
+./build/sysbar-indicator                  # live in the top bar; Quit via menu or Ctrl-C
+
+# packaging sanity checks
+desktop-file-validate data/io.github.devm75.SysbarIndicator.desktop
+desktop-file-validate sysbar-indicator.desktop
+appstreamcli validate --no-net data/io.github.devm75.SysbarIndicator.metainfo.xml
+
+# snap (installs snapcraft first)
+sudo snap install snapcraft --classic
+snapcraft pack && sudo snap install --dangerous --classic ./*.snap
+```
+
+## 17. License
+
+MIT — see `LICENSE`. The AppStream metadata file is CC0-1.0, as required for
+its `<metadata_license>` field.
+
