@@ -67,6 +67,7 @@ parts:
     stage-packages: []
     override-prime: |
       craftctl default
-      # Drop the system-wide autostart entry shipped by "make install": inside
-      # a classic snap it would point at a path outside the snap mount.
-      rm -f "$CRAFT_PRIME/etc/xdg/autostart/sysbar-indicator.desktop"
+      # snapd's "autostart" key matches a desktop file that the *application*
+      # writes to $SNAP_USER_DATA/.config/autostart, so the system-wide entry
+      # installed by "cmake --install" is meaningless inside the snap.
+      rm -rf "$CRAFT_PRIME/etc/xdg/autostart"

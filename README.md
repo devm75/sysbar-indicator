@@ -466,6 +466,39 @@ snapcraft status sysbar-indicator
   `version: git` so it follows the git tag) and add a
   `<release version="…" date="…">` block to the metainfo.
 
+### Autostart with the snap
+
+snapd's `autostart:` key does **not** ship a desktop file: it matches a file the
+*application* writes to `$SNAP_USER_DATA/.config/autostart`. Until the app grows
+an `--install-autostart` option (see the roadmap), enable it with:
+
+```bash
+mkdir -p ~/.config/autostart
+printf '%s\n' \
+  '[Desktop Entry]' \
+  'Type=Application' \
+  'Name=Sysbar Indicator' \
+  'Exec=snap run sysbar-indicator' \
+  'NoDisplay=true' \
+  'X-GNOME-Autostart-enabled=true' \
+  > ~/.config/autostart/sysbar-indicator.desktop
+```
+
+### Re-running a failed release workflow
+
+The first `v1.0.0` tag run fails at the upload step until the snap name is
+registered and the store credential secret exists. Afterwards, re-run it without
+creating a new tag:
+
+```bash
+gh run list --workflow=snap-release.yml
+gh run rerun <run-id> --failed      # or: gh workflow run snap-release.yml
+```
+
+The workflow attaches the `.snap` to the GitHub release *before* uploading to the
+store, and skips the upload with a warning when the secret is missing, so a
+missing credential never costs you the build artefact again.
+
 ### Strict-confinement variant (broader installability)
 
 Replace the confinement block of `snap/snapcraft.yaml` with:
