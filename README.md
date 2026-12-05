@@ -482,6 +482,31 @@ snapcraft status sysbar-indicator
   `version: git` so it follows the git tag) and add a
   `<release version="…" date="…">` block to the metainfo.
 
+### If the store rejects classic confinement
+
+Revision 1 of this snap can be expected to fail automated review with:
+
+```
+(NEEDS REVIEW) confinement 'classic' not allowed ...
+  lint-snap-v2_confinement_classic
+confinement 'classic' not allowed with plugs/slots
+  lint-snap-v2_confinement_classic_with_interfaces
+```
+
+* The **second** one is a manifest bug: a classic snap must not declare
+  `plugs:`/`slots:` (it already runs without a sandbox). Keep the interface
+  list empty in `snapcraft.yaml` — that is the current state of this repo.
+* The **first** needs a human decision: file a request in the forum's
+  `classic-confinement` category
+  (<https://forum.snapcraft.io/c/store-requests/classic-confinement/26>) and
+  explain the technical need. A ready-to-paste request plus an
+  after-approval checklist lives in
+  [`docs/classic-confinement-request.md`](docs/classic-confinement-request.md).
+
+Approval is per snap name and usually takes a few working days; afterwards
+publish a new revision (bump the version, since re-uploading an identical
+`.snap` creates no new revision) and it passes automated review.
+
 ### Autostart with the snap
 
 snapd's `autostart:` key does **not** ship a desktop file: it matches a file the
@@ -564,6 +589,7 @@ data/io.github.devm75.SysbarIndicator.svg         icon (hicolor, scalable)
 data/io.github.devm75.SysbarIndicator.metainfo.xml AppStream metadata
 sysbar-indicator.desktop                          autostart entry (NoDisplay=true)
 snap/snapcraft.yaml                               Snap Store packaging (classic)
+docs/classic-confinement-request.md               store request text + checklist
 .github/workflows/ci.yml                          build + metadata validation
 .github/workflows/snap-release.yml                snap build, store upload, GH release
 .gitignore                                        build/, *.snap, parts/, stage/, prime/

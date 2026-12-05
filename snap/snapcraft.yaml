@@ -42,12 +42,9 @@ apps:
     command: usr/bin/sysbar-indicator
     desktop: usr/share/applications/io.github.devm75.SysbarIndicator.desktop
     common-id: io.github.devm75.SysbarIndicator
-    plugs:
-      - desktop
-      - home
-      - network-observe
-      - system-observe
-      - hardware-observe
+    # NOTE: a classic snap must NOT declare plugs/slots - it already has full
+    # host access, and the store lint rejects "classic + interfaces"
+    # (lint-snap-v2_confinement_classic_with_interfaces). Keep this list empty.
 
 parts:
   sysbar-indicator:
