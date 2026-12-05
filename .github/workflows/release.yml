@@ -1,4 +1,4 @@
-name: Release (GitHub assets: .deb, .tar.gz, .snap)
+name: Release (GitHub assets - deb, tarball, snap)
 
 # GitHub-only distribution: every tag produces ready-to-install artefacts.
 # The Snap Store is intentionally NOT used any more (classic confinement needs
