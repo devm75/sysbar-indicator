@@ -32,6 +32,16 @@
 #define STORAGE_MOUNTS "/"
 #endif
 
+/* sysfs roots used by the CPU temperature collector. Overridable so the
+ * collector can be exercised against a fake tree in tests. */
+#ifndef SYSBAR_HWMON_DIR
+#define SYSBAR_HWMON_DIR "/sys/class/hwmon"
+#endif
+
+#ifndef SYSBAR_THERMAL_DIR
+#define SYSBAR_THERMAL_DIR "/sys/class/thermal"
+#endif
+
 /* Refresh interval in seconds (also used by --once for the sample gap). */
 #ifndef TICK_SECONDS
 #define TICK_SECONDS 1
@@ -62,6 +72,20 @@ typedef struct {
     guint64  avail_kb;     /* MemAvailable, 0 when unknown           */
     double   percent;
 } SysbarMem;
+
+/* CPU utilisation + temperature.
+ *
+ * percent needs two samples (/proc/stat deltas), so `available` stays FALSE for
+ * the very first tick and the label prints "CPU N/A" once. Temperature is
+ * independent of that: it is a single sysfs read and can be valid immediately. */
+typedef struct {
+    gboolean available;
+    double   percent;      /* 0..100, all cores together              */
+    guint    cores;        /* CPU lines seen in /proc/stat            */
+    gboolean have_temp;
+    double   temp_c;       /* hottest CPU sensor, degrees Celsius     */
+    gchar   *temp_source;  /* "k10temp Tctl", "thermal_zone0 (cpu)",… */
+} SysbarCpu;
 
 /* GPU utilisation. */
 typedef struct {
@@ -130,6 +154,11 @@ typedef struct _SysbarStats {
     gboolean smi_missing;     /* binary not usable                           */
     gint     smi_cooldown;    /* ticks until we try again                    */
 
+    /* ---- internal state: CPU (/proc/stat deltas) ---- */
+    gboolean have_prev_cpu;
+    guint64  prev_cpu_busy;   /* busy jiffies of the aggregate "cpu" line    */
+    guint64  prev_cpu_total;  /* total jiffies of the same line              */
+
     /* ---- internal state: RAPL ---- */
     gboolean rapl_probed;
     gboolean rapl_warned;
@@ -148,6 +177,7 @@ typedef struct _SysbarStats {
     /* ---- results (public) ---- */
     SysbarNet   net;
     SysbarMem   mem;
+    SysbarCpu   cpu;
     SysbarGpu   gpu;
     SysbarPower power;
     GPtrArray  *disks;        /* SysbarDisk* */

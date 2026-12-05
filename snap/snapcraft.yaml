@@ -1,7 +1,7 @@
 name: sysbar-indicator
 title: Sysbar Indicator
 base: core24
-version: '1.0.1'
+version: '1.1.0'
 summary: Network, RAM, GPU, power and disk metrics in the GNOME top bar
 description: |
   An always-on system monitor that lives in the GNOME top bar, next to the

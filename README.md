@@ -7,11 +7,14 @@ and touches the network **not at all** — it only reads `/proc`, `/sys` and
 runs `statvfs()` once per second.
 
 ```
-↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%
+↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  CPU 23% 48°C  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%
 ```
 
 * **Network** — download/upload throughput (B/s … GB/s) from `/proc/net/dev`
 * **RAM** — used/total in GB + percent from `/proc/meminfo`
+* **CPU** — load percent from `/proc/stat` and die temperature from
+  `coretemp`/`k10temp` (hwmon) or the thermal zones; `CPU 23% 48°C`, or
+  `CPU 23%` when no sensor answers, or `CPU N/A`
 * **GPU** — percent busy (NVIDIA NVML → `nvidia-smi` → amdgpu → i915/Xe → `N/A`)
 * **Power** — watts drawn (CPU RAPL + GPU power → battery fallback → `N/A`)
 * **Storage** — used/total in GB + percent via `statvfs()` (default `/`,
@@ -80,9 +83,9 @@ Every tag publishes three assets on the
 
 | Asset | Install |
 |---|---|
-| `sysbar-indicator_<ver>_amd64.deb` | `sudo apt install ./sysbar-indicator_1.0.1_amd64.deb` |
+| `sysbar-indicator_<ver>_amd64.deb` | `sudo apt install ./sysbar-indicator_1.1.0_amd64.deb` |
 | `sysbar-indicator-<ver>-x86_64.tar.gz` | `tar xzf …tar.gz && cd sysbar-indicator-* && ./install.sh` (per-user, no root) or `sudo ./install.sh --system` |
-| `sysbar-indicator_<ver>_amd64.snap` | `sudo snap install --dangerous --classic ./sysbar-indicator_1.0.1_amd64.snap` (optional; the store is not used) |
+| `sysbar-indicator_<ver>_amd64.snap` | `sudo snap install --dangerous --classic ./sysbar-indicator_1.1.0_amd64.snap` (optional; the store is not used) |
 
 The tarball's `install.sh` understands `--prefix DIR`, `--system`,
 `--no-autostart`, `--uninstall` and prints what it did. Uninstall the `.deb`
@@ -173,7 +176,7 @@ native StatusNotifierItem tooltip (KDE/Plasma, waybar, …).
 If your shell build refuses to render labels, the tooltip/title and the menu
 still work, and you can verify the numbers with `sysbar-indicator --once`.
 
-## 6. GPU sources & notes
+## 6. GPU & CPU sources — notes
 
 Tried in this order, first hit wins:
 
@@ -184,6 +187,24 @@ Tried in this order, first hit wins:
 | AMD **amdgpu** sysfs | `/sys/class/drm/card*/device/gpu_busy_percent` | `.../hwmon/hwmon*/power1_average` (µW→W) | no extra packages |
 | Intel **i915/Xe** sysfs | `gt_cur_freq_mhz` / `gt_RP0_freq_mhz`, or `tile0/gt0/freq0/act_freq` / `max_freq` | – | utilisation is approximated by GT clock; Intel has no `gpu_busy_percent` |
 | none | `GPU N/A` | – | still runs |
+
+### CPU load and temperature
+
+Load is the aggregate `cpu` line of `/proc/stat`: `percent = Δ(busy) / Δ(total)`,
+where idle = `idle + iowait`. The first tick has no delta, so it shows
+`CPU N/A` for one second, and a counter reset can never produce a negative rate.
+
+Temperature is read in this order, first hit wins:
+
+| Source | Path | Notes |
+|---|---|---|
+| `coretemp` (Intel), `k10temp`/`zenpower`/`k8temp` (AMD), `cpu_thermal`/`soc_thermal` (ARM) | `/sys/class/hwmon/hwmon*/temp*_input` | hottest sensor of those drivers; the `temp*_label` (e.g. `Tctl`) is shown in the tooltip |
+| **thermal zones** | `/sys/class/thermal/thermal_zone*/temp` | only zones whose `type` mentions cpu/soc/tsens/apc/cluster/core/x86_pkg_temp; battery, charger, GPU, modem and display zones are ignored |
+| none | – | label shows `CPU 23%` without a temperature, never a fake 0 °C |
+
+Values below 1 °C or above 200 °C are rejected (drivers report 0 for an unfitted
+sensor). No root needed; on a few locked-down kernels the sysfs files are
+unreadable and the label simply omits the °C part.
 
 ## 7. Power sources — read this before trusting the numbers
 
@@ -247,13 +268,14 @@ every field reads as its own group while the whole label still fits comfortably
 in the top bar:
 
 ```
-↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%
+↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  CPU 23% 48°C  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%
 ```
 
 | Segment | Meaning | Fallback |
 |---|---|---|
 | `↓ …  ↑ …` | download / upload throughput (one space inside the pair) | `↓ -- ↑ --` until a first delta exists |
 | `RAM used/totalG %` | `MemTotal − MemAvailable` | `RAM N/A` |
+| `CPU % °C` | busy jiffies from `/proc/stat` + hottest CPU sensor | `CPU 23%` without a sensor, `CPU N/A` on the first tick |
 | `GPU %` | GPU busy | `GPU N/A` |
 | `PWR ~W` / `BAT % W` | CPU+GPU estimate, or battery power | `PWR N/A` |
 | `DSK used/totalG %` | first readable mount | `DSK N/A` |
@@ -307,6 +329,15 @@ Symptom → cause:
   build; the title tooltip and menu still work, `--once` proves the data.
 * *`GPU N/A`* — no NVML/`nvidia-smi`/amdgpu/i915 source (VM, or a driver
   without sysfs counters).
+* *`CPU N/A`* — `/proc/stat` unreadable (very unusual); it also appears for the
+  first second, because a rate needs two samples.
+* *`CPU 23%` without a °C value* — no CPU hwmon driver and no thermal zone
+  matched. Check what exists:
+  `grep . /sys/class/hwmon/*/name /sys/class/thermal/thermal_zone*/type 2>/dev/null`
+  and `cat /sys/class/hwmon/hwmon*/temp*_input`. Virtual machines often expose
+  no die sensor at all.
+* *Temperature looks 10 °C too high* — AMD's `Tctl` carries the vendor offset;
+  that is what the driver reports, not a bug here.
 * *`PWR N/A`* — RAPL is root-only and there is no GPU power sensor nor a
   battery.
 * *`DSK N/A`* — the configured mount does not exist in this namespace
@@ -615,7 +646,9 @@ CMakeLists.txt                                    build + install rules (C11, -W
 LICENSE                                           MIT
 src/main.c                                        GTK3/AppIndicator UI, label, CLI
 src/stats.h                                       data structures, tunables, formatting
-src/stats.c                                       collectors: net, mem, gpu, power, storage
+src/stats.c                                       collectors: net, mem, cpu, gpu, power, storage
+tools/test_cpu.sh                                 CPU collector test on a fake sysfs tree
+tools/cpu_test.c                                  the harness test_cpu.sh compiles
 data/io.github.devm75.SysbarIndicator.desktop     application entry (visible)
 data/io.github.devm75.SysbarIndicator.svg         icon (hicolor, scalable)
 data/io.github.devm75.SysbarIndicator.metainfo.xml AppStream metadata
@@ -637,6 +670,7 @@ sudo apt install build-essential cmake pkg-config \
 cmake -B build
 cmake --build build                      # zero warnings, -Werror enforced
 ./build/sysbar-indicator --once           # one snapshot on stdout
+./tools/test_cpu.sh                       # CPU collector vs a fake sysfs tree
 ./build/sysbar-indicator                  # live in the top bar; Quit via menu or Ctrl-C
 
 # packaging sanity checks

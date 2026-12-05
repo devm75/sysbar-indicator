@@ -6,7 +6,7 @@
  * There is no window: the process only owns a tray indicator with a text label,
  * a small menu and a 1 Hz timer.
  *
- *     ↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%
+ *     ↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  CPU 23% 48°C  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%
  */
 
 #ifndef _GNU_SOURCE
@@ -62,7 +62,8 @@
  * widths, so the top bar does not jump around while numbers change. */
 #define SYSBAR_LABEL_GUIDE \
     "↓ 9999M ↑ 9999M" SYSBAR_LABEL_SEP "RAM 99/99G 99%" SYSBAR_LABEL_SEP \
-    "GPU 99%" SYSBAR_LABEL_SEP "PWR ~999W" SYSBAR_LABEL_SEP "DSK 9999/9999G 99%"
+    "CPU 99% 99°C" SYSBAR_LABEL_SEP "GPU 99%" SYSBAR_LABEL_SEP "PWR ~999W" \
+    SYSBAR_LABEL_SEP "DSK 9999/9999G 99%"
 
 typedef struct {
     AppIndicator *indicator;
@@ -161,13 +162,24 @@ static gchar *build_label(const SysbarStats *st)
         g_string_append(s, SYSBAR_LABEL_SEP "RAM N/A");
     }
 
-    /* 3) GPU */
+    /* 3) CPU: utilisation, plus the temperature when a sensor answers */
+    if (st->cpu.available) {
+        if (st->cpu.have_temp)
+            g_string_append_printf(s, SYSBAR_LABEL_SEP "CPU %.0f%% %.0f°C",
+                                   st->cpu.percent, st->cpu.temp_c);
+        else
+            g_string_append_printf(s, SYSBAR_LABEL_SEP "CPU %.0f%%", st->cpu.percent);
+    } else {
+        g_string_append(s, SYSBAR_LABEL_SEP "CPU N/A");
+    }
+
+    /* 4) GPU */
     if (st->gpu.available)
         g_string_append_printf(s, SYSBAR_LABEL_SEP "GPU %.0f%%", st->gpu.percent);
     else
         g_string_append(s, SYSBAR_LABEL_SEP "GPU N/A");
 
-    /* 4) power */
+    /* 5) power */
     switch (st->power.source) {
     case SYSBAR_PWR_CPU:
     case SYSBAR_PWR_GPU:
@@ -187,7 +199,7 @@ static gchar *build_label(const SysbarStats *st)
         break;
     }
 
-    /* 5) storage (first readable mount) */
+    /* 6) storage (first readable mount) */
     {
         const SysbarDisk *disk = first_available_disk(st);
 
@@ -240,6 +252,24 @@ static gchar *build_details(const SysbarStats *st)
                                (double) st->mem.avail_kb / 1048576.0);
     } else {
         g_string_append(s, "Memory: N/A (/proc/meminfo unreadable)\n");
+    }
+
+    /* cpu */
+    if (st->cpu.available) {
+        g_string_append_printf(s, "CPU: %.1f%% busy (%u core%s)", st->cpu.percent,
+                               st->cpu.cores, st->cpu.cores == 1 ? "" : "s");
+        if (st->cpu.have_temp)
+            g_string_append_printf(s, ", %.1f °C (%s)", st->cpu.temp_c,
+                                   st->cpu.temp_source != NULL
+                                       ? st->cpu.temp_source : "sensor");
+        g_string_append(s, "\n");
+    } else if (st->cpu.have_temp) {
+        g_string_append_printf(s, "CPU: %.1f °C (%s), load measuring...\n",
+                               st->cpu.temp_c,
+                               st->cpu.temp_source != NULL
+                                   ? st->cpu.temp_source : "sensor");
+    } else {
+        g_string_append(s, "CPU: N/A (/proc/stat unreadable, no temperature sensor)\n");
     }
 
     /* gpu */
@@ -353,7 +383,7 @@ static void usage(const gchar *prog)
 {
     g_print("Usage: %s [OPTIONS]\n"
             "\n"
-            "Live network / RAM / GPU / power / disk metrics in the GNOME top bar.\n"
+            "Live network / RAM / CPU / GPU / power / disk metrics in the GNOME top bar.\n"
             "\n"
             "Options:\n"
             "  --iface NAME|all   network interface to sample (default: auto)\n"

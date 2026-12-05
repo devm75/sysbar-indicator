@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.10)
 
 project(sysbar-indicator
-        VERSION 1.0.1
-        DESCRIPTION "Always-on network/RAM/GPU/power/disk monitor for the GNOME top bar"
+        VERSION 1.1.0
+        DESCRIPTION "Always-on network/RAM/CPU/GPU/power/disk monitor for the GNOME top bar"
         LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
@@ -92,7 +92,7 @@ install(FILES sysbar-indicator.desktop
 set(CPACK_PACKAGE_NAME "sysbar-indicator")
 set(CPACK_PACKAGE_VENDOR "devm75")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
-    "Network, RAM, GPU, power and disk metrics in the GNOME top bar")
+    "Network, RAM, CPU, GPU, power and disk metrics in the GNOME top bar")
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/devm75/sysbar-indicator")
 set(CPACK_PACKAGE_CONTACT "devm75 <bhardwaj1206409@gmail.com>")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})

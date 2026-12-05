@@ -3,7 +3,7 @@
   <id>io.github.devm75.SysbarIndicator</id>
 
   <name>Sysbar Indicator</name>
-  <summary>Network, RAM, GPU, power and disk metrics in the GNOME top bar</summary>
+  <summary>Network, RAM, CPU, GPU, power and disk metrics in the GNOME top bar</summary>
 
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
@@ -20,11 +20,13 @@
     </p>
     <p>
       Example output:
-      <code>↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%</code>
+      <code>↓ 1.2M ↑ 0.3M  |  RAM 6.2/16G 39%  |  CPU 23% 48°C  |  GPU 23%  |  PWR ~180W  |  DSK 120/465G 26%</code>
     </p>
     <ul>
       <li>Network throughput (download/upload) from /proc/net/dev</li>
       <li>RAM used/total and percentage from /proc/meminfo</li>
+      <li>CPU load from /proc/stat and CPU temperature from the coretemp /
+          k10temp hwmon driver or the thermal zones</li>
       <li>GPU utilisation via NVML, nvidia-smi, amdgpu or Intel sysfs</li>
       <li>Power draw: CPU package power (RAPL) plus GPU power, or battery telemetry</li>
       <li>Filesystem usage for one or more mounts (default: /)</li>
@@ -50,6 +52,8 @@
     <keyword>system monitor</keyword>
     <keyword>network speed</keyword>
     <keyword>ram</keyword>
+    <keyword>cpu</keyword>
+    <keyword>temperature</keyword>
     <keyword>gpu</keyword>
     <keyword>power</keyword>
     <keyword>indicator</keyword>
@@ -75,6 +79,14 @@
   -->
 
   <releases>
+    <release version="1.1.0" date="2026-12-06">
+      <description>
+        <p>New: CPU load and CPU temperature in the label. Utilisation comes from
+           /proc/stat, the temperature from the coretemp/k10temp hwmon drivers
+           (Intel/AMD) with the thermal zones as fallback; both degrade to
+           "CPU N/A" when nothing is readable.</p>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-05">
       <description>
         <p>Distribution moved to GitHub release assets: prebuilt .deb and

@@ -4,6 +4,7 @@
  * Sources (all read-only, no privileges required):
  *   network  /proc/net/dev + /proc/net/route
  *   memory   /proc/meminfo
+ *   cpu      /proc/stat (+ /sys/class/hwmon, /sys/class/thermal for °C)
  *   gpu      NVML (optional, build time) -> nvidia-smi -> amdgpu -> i915/Xe
  *   power    RAPL (/sys/class/powercap/<zone>/energy_uj) + GPU power
  *            -> battery (/sys/class/power_supply/BAT*)
@@ -552,6 +553,320 @@ static void update_mem(SysbarStats *st)
     st->mem.used_kb = used;
     st->mem.avail_kb = available;
     st->mem.percent = (double) used * 100.0 / (double) val[M_TOTAL];
+}
+
+/* ------------------------------------------------------------------------ */
+/* CPU utilisation (/proc/stat) + temperature (hwmon / thermal zones)        */
+/* ------------------------------------------------------------------------ */
+
+/* Read a millidegree sysfs file. Rejects the "sensor not fitted" values some
+ * drivers expose (0 or something absurd) so we never show 0 °C or 4 000 °C. */
+static gboolean read_temp_c(const gchar *path, double *out)
+{
+    guint64 milli;
+    double  celsius;
+
+    if (!read_u64(path, &milli))
+        return FALSE;
+
+    celsius = (double) milli / 1000.0;
+    if (celsius < 1.0 || celsius > 200.0)
+        return FALSE;
+
+    *out = celsius;
+    return TRUE;
+}
+
+/* hwmon drivers that expose the CPU package/die temperature itself:
+ * coretemp (Intel), k10temp/zenpower (AMD), k8temp (old AMD), and the generic
+ * cpu_thermal/soc_thermal used by ARM SoCs. */
+static gboolean hwmon_is_cpu(const gchar *name)
+{
+    static const gchar *const drivers[] = {
+        "coretemp", "k10temp", "zenpower", "k8temp", "cpu_thermal", "soc_thermal"
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(drivers); i++) {
+        if (g_ascii_strcasecmp(name, drivers[i]) == 0)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/* Hottest temp*_input of every CPU hwmon driver (x86 desktops and laptops).
+ * On success sets *temp_c and *source, which the caller must g_free(). */
+static gboolean cpu_temp_hwmon(double *temp_c, gchar **source)
+{
+    GDir        *dir;
+    const gchar *entry;
+    gboolean     found = FALSE;
+    double       best = 0.0;
+    gchar       *best_src = NULL;
+
+    dir = g_dir_open(SYSBAR_HWMON_DIR, 0, NULL);
+    if (dir == NULL)
+        return FALSE;
+
+    while ((entry = g_dir_read_name(dir)) != NULL) {
+        gchar *base;
+        gchar *name_path;
+        gchar  name[64];
+        gint   idx;
+
+        base = g_build_filename(SYSBAR_HWMON_DIR, entry, NULL);
+        name_path = g_build_filename(base, "name", NULL);
+
+        if (!read_text(name_path, name, sizeof name)) {
+            g_free(name_path);
+            g_free(base);
+            continue;
+        }
+        g_free(name_path);
+
+        if (hwmon_is_cpu(name)) {
+            for (idx = 1; idx <= 32; idx++) {
+                gchar *temp_path = g_strdup_printf("%s/temp%d_input", base, idx);
+                double celsius;
+
+                if (read_temp_c(temp_path, &celsius) && (!found || celsius > best)) {
+                    gchar *label_path = g_strdup_printf("%s/temp%d_label", base, idx);
+                    gchar  label[64];
+
+                    best = celsius;
+                    found = TRUE;
+
+                    g_free(best_src);
+                    if (read_text(label_path, label, sizeof label))
+                        best_src = g_strdup_printf("%s %s", name, label);
+                    else
+                        best_src = g_strdup_printf("%s/temp%d", name, idx);
+
+                    g_free(label_path);
+                }
+
+                g_free(temp_path);
+            }
+        }
+
+        g_free(base);
+    }
+
+    g_dir_close(dir);
+
+    if (!found) {
+        g_free(best_src);
+        return FALSE;
+    }
+
+    *temp_c = best;
+    *source = best_src;
+    return TRUE;
+}
+
+/* thermal_zone "type" strings that describe the CPU/SoC die, and the ones that
+ * describe something else (battery, charger, modem, display, ...). */
+static gboolean thermal_type_is_cpu(const gchar *type)
+{
+    static const gchar *const wanted[] = {
+        "cpu", "soc", "tsens", "apc", "cluster", "core", "x86_pkg_temp", "pkg_temp"
+    };
+    static const gchar *const unwanted[] = {
+        "battery", "ibat", "vbat", "chg", "charger", "usb", "xo", "quiet",
+        "skin", "gpu", "modem", "wifi", "disp", "cam", "flash"
+    };
+    gchar   *lower;
+    gboolean wanted_hit = FALSE;
+    gboolean unwanted_hit = FALSE;
+    guint    i;
+
+    lower = g_ascii_strdown(type, -1);
+
+    for (i = 0; i < G_N_ELEMENTS(wanted) && !wanted_hit; i++) {
+        if (strstr(lower, wanted[i]) != NULL)
+            wanted_hit = TRUE;
+    }
+    for (i = 0; i < G_N_ELEMENTS(unwanted) && !unwanted_hit; i++) {
+        if (strstr(lower, unwanted[i]) != NULL)
+            unwanted_hit = TRUE;
+    }
+
+    g_free(lower);
+
+    return wanted_hit && !unwanted_hit;
+}
+
+/* Fallback: hottest thermal_zone whose type mentions the CPU/SoC. Used on ARM
+ * boards and on hardware without a CPU hwmon driver. */
+static gboolean cpu_temp_thermal(double *temp_c, gchar **source)
+{
+    GDir        *dir;
+    const gchar *entry;
+    gboolean     found = FALSE;
+    double       best = 0.0;
+    gchar       *best_src = NULL;
+
+    dir = g_dir_open(SYSBAR_THERMAL_DIR, 0, NULL);
+    if (dir == NULL)
+        return FALSE;
+
+    while ((entry = g_dir_read_name(dir)) != NULL) {
+        gchar *base;
+        gchar *type_path;
+        gchar *temp_path;
+        gchar  type[64];
+        double celsius;
+
+        if (!g_str_has_prefix(entry, "thermal_zone"))
+            continue;
+
+        base = g_build_filename(SYSBAR_THERMAL_DIR, entry, NULL);
+        type_path = g_build_filename(base, "type", NULL);
+        temp_path = g_build_filename(base, "temp", NULL);
+
+        if (read_text(type_path, type, sizeof type) &&
+            thermal_type_is_cpu(type) &&
+            read_temp_c(temp_path, &celsius) &&
+            (!found || celsius > best)) {
+            best = celsius;
+            found = TRUE;
+            g_free(best_src);
+            best_src = g_strdup_printf("%s (%s)", entry, type);
+        }
+
+        g_free(type_path);
+        g_free(temp_path);
+        g_free(base);
+    }
+
+    g_dir_close(dir);
+
+    if (!found) {
+        g_free(best_src);
+        return FALSE;
+    }
+
+    *temp_c = best;
+    *source = best_src;
+    return TRUE;
+}
+
+/* Busy/total jiffies of the aggregate "cpu" line, plus the number of per-CPU
+ * lines (i.e. the core count the kernel reports). */
+static gboolean cpu_read_stat(guint64 *busy, guint64 *total, guint *cores)
+{
+    gchar   *contents;
+    gchar  **lines;
+    gboolean got = FALSE;
+    guint    count = 0;
+    gint     i;
+
+    contents = slurp_file("/proc/stat");
+    if (contents == NULL)
+        return FALSE;
+
+    lines = g_strsplit(contents, "\n", -1);
+
+    for (i = 0; lines[i] != NULL; i++) {
+        const gchar *line = lines[i];
+
+        if (!got && g_str_has_prefix(line, "cpu ")) {
+            gchar  **fields = g_strsplit_set(line, " \t", -1);
+            guint64  sum = 0;
+            guint64  idle = 0;
+            guint    numbers = 0;
+            guint    k;
+
+            /* user nice system idle iowait irq softirq steal ... */
+            for (k = 1; fields[k] != NULL; k++) {
+                guint64 value;
+
+                if (*fields[k] == '\0')
+                    continue;
+                if (!g_ascii_string_to_unsigned(fields[k], 10, 0, G_MAXUINT64,
+                                                &value, NULL))
+                    break;
+
+                sum += value;
+                numbers++;
+                if (numbers == 4 || numbers == 5)   /* idle + iowait */
+                    idle += value;
+            }
+
+            if (numbers >= 4 && sum > 0) {
+                *busy = sum - idle;
+                *total = sum;
+                got = TRUE;
+            }
+
+            g_strfreev(fields);
+        } else if (g_str_has_prefix(line, "cpu") && g_ascii_isdigit(line[3])) {
+            count++;
+        }
+    }
+
+    g_strfreev(lines);
+    g_free(contents);
+
+    if (cores != NULL)
+        *cores = count;
+
+    return got;
+}
+
+static void update_cpu(SysbarStats *st)
+{
+    guint64  busy = 0;
+    guint64  total = 0;
+    guint    cores = 0;
+    gboolean have_stat;
+    double   celsius = 0.0;
+    gchar   *source = NULL;
+
+    have_stat = cpu_read_stat(&busy, &total, &cores);
+    st->cpu.cores = cores;
+
+    if (have_stat && st->have_prev_cpu && total > st->prev_cpu_total) {
+        guint64 delta_total = total - st->prev_cpu_total;
+        guint64 delta_busy = (busy > st->prev_cpu_busy) ? busy - st->prev_cpu_busy : 0;
+        double  percent = (double) delta_busy * 100.0 / (double) delta_total;
+
+        st->cpu.percent = (percent > 100.0) ? 100.0 : percent;
+        st->cpu.available = TRUE;
+    } else {
+        /* First sample (or a counter reset): no meaningful delta yet. */
+        st->cpu.percent = 0.0;
+        st->cpu.available = FALSE;
+    }
+
+    if (have_stat) {
+        st->have_prev_cpu = TRUE;
+        st->prev_cpu_busy = busy;
+        st->prev_cpu_total = total;
+    }
+
+    /* Temperature is independent of the delta: hwmon first (coretemp/k10temp on
+     * x86), thermal zones as the fallback. */
+    g_free(st->cpu.temp_source);
+    st->cpu.temp_source = NULL;
+    st->cpu.have_temp = FALSE;
+    st->cpu.temp_c = 0.0;
+
+    if (cpu_temp_hwmon(&celsius, &source) || cpu_temp_thermal(&celsius, &source)) {
+        st->cpu.have_temp = TRUE;
+        st->cpu.temp_c = celsius;
+        st->cpu.temp_source = source;
+    }
+
+    if (st->cpu.available)
+        sdbg(st, "cpu %.1f%% (%u cores), temp %.1f C (%s)", st->cpu.percent,
+             st->cpu.cores,
+             st->cpu.have_temp ? st->cpu.temp_c : 0.0,
+             st->cpu.temp_source != NULL ? st->cpu.temp_source : "N/A");
+    else
+        sdbg(st, "cpu: no delta yet (temp %s)",
+             st->cpu.have_temp ? "available" : "N/A");
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1286,6 +1601,7 @@ void sysbar_stats_update(SysbarStats *st)
 
     update_net(st);
     update_mem(st);
+    update_cpu(st);
     update_gpu(st);     /* also fills gpu_watts, consumed by update_power() */
     update_power(st);
     update_storage(st);
@@ -1300,6 +1616,7 @@ void sysbar_stats_free(SysbarStats *st)
     g_free(st->mounts);
 
     g_free(st->net.iface);
+    g_free(st->cpu.temp_source);
     g_free(st->gpu.source);
 
     g_free(st->power.cpu_source);
