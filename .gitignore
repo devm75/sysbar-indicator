@@ -5,6 +5,11 @@ build-*/
 *.a
 *.so
 
+# Snap Store credentials - NEVER commit these
+login.txt
+*.credentials
+*.snapcraft-credentials
+
 # Snapcraft
 *.snap
 *.snapcraft/
