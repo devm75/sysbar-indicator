@@ -442,7 +442,23 @@ snapcraft upload --release=stable ./sysbar-indicator_1.0.0_amd64.snap
 snapcraft status sysbar-indicator
 ```
 
-* **Classic review:** classic snaps are manually reviewed (typically 1–3 days).
+* **`Store operation failed: - user-not-ready: Developer has not signed
+  agreement`** — accept the Developer Programme Agreement once, while logged
+  in with the same Ubuntu One account: <https://snapcraft.io/account/agreement>
+  → tick *"I agree to the terms and privacy notice"* → **Continue**. Afterwards
+  `snapcraft whoami` shows a real `id:` (not `None`) and registration works.
+* **`Store operation failed: - resource-not-found: Snap not found for the given
+  snap name`** — you ran `snapcraft export-login --snaps=<name>` or
+  `snapcraft upload` before the name was granted. Order is: agreement →
+  `snapcraft register` → (review) → `export-login` → upload.
+* **Name registration is manually reviewed** (since 2024, the store asks for a
+  comment describing the snap and replies within ~2 working days). The CLI
+  prompt *"Would you say that MOST users will expect '<name>' to come from
+  you?"* is part of that request; you can also submit it at
+  <https://dashboard.snapcraft.io/register-snap/>. Nothing is published until
+  the name is granted.
+* **Classic-confinement review** is a *second*, separate approval that starts
+  when you upload a revision, so budget a few more days after name approval.
   In the "reason for classic confinement" field paste something like:
   *"Reads /proc/net/dev, /proc/meminfo, /sys/class/drm, /sys/class/powercap and
   arbitrary mount points, and executes the host's nvidia-smi, to display system
