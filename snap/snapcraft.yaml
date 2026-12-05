@@ -1,7 +1,7 @@
 name: sysbar-indicator
 title: Sysbar Indicator
 base: core24
-version: '1.0.0'
+version: '1.0.1'
 summary: Network, RAM, GPU, power and disk metrics in the GNOME top bar
 description: |
   An always-on system monitor that lives in the GNOME top bar, next to the
@@ -62,9 +62,3 @@ parts:
     # Classic snaps deliberately use the host's GTK3/GLib/appindicator
     # libraries, so nothing has to be staged here.
     stage-packages: []
-    override-prime: |
-      craftctl default
-      # snapd's "autostart" key matches a desktop file that the *application*
-      # writes to $SNAP_USER_DATA/.config/autostart, so the system-wide entry
-      # installed by "cmake --install" is meaningless inside the snap.
-      rm -rf "$CRAFT_PRIME/etc/xdg/autostart"

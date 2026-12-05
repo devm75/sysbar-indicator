@@ -73,23 +73,51 @@ cmake -B build -DSYSBAR_NET_IFACE=wlp8s0 -DSYSBAR_STORAGE_MOUNTS="/,/home"
 ./build/sysbar-indicator --help
 ```
 
-Install system-wide (puts the binary in `~/.local/bin` style prefixes):
+### Install from a GitHub release (no store, no PPA)
+
+Every tag publishes three assets on the
+[releases page](https://github.com/devm75/sysbar-indicator/releases):
+
+| Asset | Install |
+|---|---|
+| `sysbar-indicator_<ver>_amd64.deb` | `sudo apt install ./sysbar-indicator_1.0.1_amd64.deb` |
+| `sysbar-indicator-<ver>-x86_64.tar.gz` | `tar xzf …tar.gz && cd sysbar-indicator-* && ./install.sh` (per-user, no root) or `sudo ./install.sh --system` |
+| `sysbar-indicator_<ver>_amd64.snap` | `sudo snap install --dangerous --classic ./sysbar-indicator_1.0.1_amd64.snap` (optional; the store is not used) |
+
+The tarball's `install.sh` understands `--prefix DIR`, `--system`,
+`--no-autostart`, `--uninstall` and prints what it did. Uninstall the `.deb`
+with `sudo apt remove sysbar-indicator`.
+
+Install from a local build:
 
 ```bash
-sudo cmake --install build                     # /usr/local/bin + /usr/local/share/applications
+sudo cmake --install build                     # /usr/local
 # or, unprivileged:
 cmake --install build --prefix ~/.local
+
+# and to produce the release assets yourself:
+cmake --build build --target package           # build/*.deb, build/*.tar.gz
 ```
 
 ## 4. Keep it running: autostart
 
 The shipped `sysbar-indicator.desktop` is an autostart entry
-(`NoDisplay=true`, `X-GNOME-Autostart-enabled=true`):
+(`NoDisplay=true`, `X-GNOME-Autostart-enabled=true`). Installed packages ship it
+as a *template* (they never enable autostart silently):
 
 ```bash
+# per user (recommended)
 mkdir -p ~/.config/autostart
-cp sysbar-indicator.desktop ~/.config/autostart/
+cp sysbar-indicator.desktop ~/.config/autostart/          # from the git checkout
+# after a package install:
+cp /usr/share/sysbar-indicator/sysbar-indicator.desktop ~/.config/autostart/
+
+# or for every user
+sudo cp /usr/share/sysbar-indicator/sysbar-indicator.desktop /etc/xdg/autostart/
 ```
+
+The tarball's `install.sh` does the per-user copy for you (skip it with
+`--no-autostart`).
 
 Log out/in (or start it once by hand) and the label appears next to the
 Wi-Fi / battery / system indicators.
@@ -339,7 +367,7 @@ bin/sysbar-indicator
 share/applications/io.github.devm75.SysbarIndicator.desktop
 share/icons/hicolor/scalable/apps/io.github.devm75.SysbarIndicator.svg
 share/metainfo/io.github.devm75.SysbarIndicator.metainfo.xml
-etc/xdg/autostart/sysbar-indicator.desktop
+share/sysbar-indicator/sysbar-indicator.desktop        (autostart template)
 ```
 
 Refresh the desktop caches after a manual install (usually not required):
@@ -408,22 +436,31 @@ What CI does (`.github/workflows/`):
 * `ci.yml` — on every push/PR: builds on Ubuntu 22.04 + 24.04 with
   `-Wall -Wextra -Werror`, runs `sysbar-indicator --once` as a smoke test,
   validates the desktop entry and the AppStream metadata, uploads the binary.
-* `snap-release.yml` — on `v*` tags: `snapcore/action-build` → local install
-  test → `snapcore/action-publish` (stable) → attaches the `.snap` to the
-  GitHub release.
+* `release.yml` — on `v*` tags: builds `.deb` + `.tar.gz` (with
+  `install.sh` inside), smoke-tests the binary, verifies the `.deb` metadata,
+  builds an optional `.snap` and **attaches all of them to the GitHub
+  release**. Nothing is uploaded to the Snap Store (the publish step is
+  commented out and gated behind a store credential).
 
 Repository housekeeping worth doing once: description ("Always-on network /
 RAM / GPU / power / disk indicator for the GNOME top bar"), topics
 `gnome`, `gtk3`, `appindicator`, `system-monitor`, `c`, `ubuntu`, and
 *Settings → Actions → General → Workflow permissions: read and write*.
 
-## 14. Publishing to the Ubuntu Store (Snap Store)
+## 14. Snap Store (optional — currently not used)
 
-The "Ubuntu Store" is the **Snap Store** (App Center in 26.10 is a Snap Store
-client), and `snap/snapcraft.yaml` is ready for it. `confinement: classic` is
-deliberate: a system monitor must read `/proc/net/dev`, `/proc/meminfo`,
-`/sys/class/drm/*`, `/sys/class/powercap/*`, `statvfs()` of arbitrary mounts and
-call `nvidia-smi` — none of which a strictly confined snap can do completely.
+**Distribution decision:** this project ships **GitHub release assets only**
+(`.deb`, `.tar.gz`, and a prebuilt `.snap` you can install manually with
+`snap install --dangerous --classic`). The Snap Store is deliberately not used,
+because `confinement: classic` requires a manual, per-name approval from
+Canonical and adds a review round-trip for every release.
+
+If you ever want the store listing, everything needed is in this repo — the
+manifest, the icon/metainfo and the request text. The steps below are the
+reference. `snap/snapcraft.yaml` is `confinement: classic` because a system
+monitor must read `/proc/net/dev`, `/proc/meminfo`, `/sys/class/drm/*`,
+`/sys/class/powercap/*`, `statvfs()` of arbitrary mounts and call `nvidia-smi` —
+none of which a strictly confined snap can do completely.
 
 ```bash
 sudo snap install snapcraft --classic
@@ -525,20 +562,15 @@ printf '%s\n' \
   > ~/.config/autostart/sysbar-indicator.desktop
 ```
 
-### Re-running a failed release workflow
+### Re-running a release workflow (store steps are disabled)
 
-The first `v1.0.0` tag run fails at the upload step until the snap name is
-registered and the store credential secret exists. Afterwards, re-run it without
-creating a new tag:
+`release.yml` runs on tags and on demand; nothing is uploaded to the store, so a
+run can only fail on the build or the `.deb` verification:
 
 ```bash
-gh run list --workflow=snap-release.yml
-gh run rerun <run-id> --failed      # or: gh workflow run snap-release.yml
+gh run list --workflow=release.yml
+gh rerun <run-id> --failed          # or: gh workflow run release.yml
 ```
-
-The workflow attaches the `.snap` to the GitHub release *before* uploading to the
-store, and skips the upload with a warning when the secret is missing, so a
-missing credential never costs you the build artefact again.
 
 ### Strict-confinement variant (broader installability)
 
@@ -588,10 +620,11 @@ data/io.github.devm75.SysbarIndicator.desktop     application entry (visible)
 data/io.github.devm75.SysbarIndicator.svg         icon (hicolor, scalable)
 data/io.github.devm75.SysbarIndicator.metainfo.xml AppStream metadata
 sysbar-indicator.desktop                          autostart entry (NoDisplay=true)
-snap/snapcraft.yaml                               Snap Store packaging (classic)
+snap/snapcraft.yaml                               Snap packaging (classic, optional)
+packaging/install.sh                              tarball installer (--system/--uninstall)
 docs/classic-confinement-request.md               store request text + checklist
 .github/workflows/ci.yml                          build + metadata validation
-.github/workflows/snap-release.yml                snap build, store upload, GH release
+.github/workflows/release.yml                     .deb/.tar.gz/.snap → GitHub release
 .gitignore                                        build/, *.snap, parts/, stage/, prime/
 README.md                                         this file
 ```
@@ -611,9 +644,14 @@ desktop-file-validate data/io.github.devm75.SysbarIndicator.desktop
 desktop-file-validate sysbar-indicator.desktop
 appstreamcli validate --no-net data/io.github.devm75.SysbarIndicator.metainfo.xml
 
-# snap (installs snapcraft first)
+# snap (optional, installs snapcraft first)
 sudo snap install snapcraft --classic
 snapcraft pack && sudo snap install --dangerous --classic ./*.snap
+
+# release assets exactly as CI builds them
+cmake --build build --target package
+dpkg-deb -I build/*.deb && dpkg-deb -c build/*.deb
+tar tzf build/*.tar.gz | head
 ```
 
 ## 17. License

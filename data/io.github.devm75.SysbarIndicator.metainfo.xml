@@ -75,6 +75,13 @@
   -->
 
   <releases>
+    <release version="1.0.1" date="2026-12-05">
+      <description>
+        <p>Distribution moved to GitHub release assets: prebuilt .deb and
+           .tar.gz (plus a prebuilt .snap for manual install). No behavioural
+           changes.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-05">
       <description>
         <p>First public release: network, RAM, GPU, power and storage metrics

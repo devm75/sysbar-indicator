@@ -4,6 +4,7 @@ build-*/
 *.o
 *.a
 *.so
+*.deb
 
 # Snap Store credentials - NEVER commit these
 login.txt

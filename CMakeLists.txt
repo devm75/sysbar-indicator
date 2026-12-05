@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.10)
 
 project(sysbar-indicator
-        VERSION 1.0.0
+        VERSION 1.0.1
         DESCRIPTION "Always-on network/RAM/GPU/power/disk monitor for the GNOME top bar"
         LANGUAGES C)
 
@@ -80,8 +80,35 @@ install(FILES data/${SYSBAR_APP_ID}.svg
 install(FILES data/${SYSBAR_APP_ID}.metainfo.xml
         DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 
-# --- Autostart entry ("always there" at login) ------------------------------
-# Users can also copy it to ~/.config/autostart/ (see README section 4).
+# --- Autostart entry --------------------------------------------------------
+# Installed as a *template* (not active) so no package silently enables
+# autostart. Enable it per user (README section 4) or system-wide:
+#   sudo cp /usr/share/sysbar-indicator/sysbar-indicator.desktop /etc/xdg/autostart/
 install(FILES sysbar-indicator.desktop
-        DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/xdg/autostart)
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/sysbar-indicator)
+
+# --- GitHub release artefacts: .tar.gz and .deb -----------------------------
+# "cmake --build build --target package" produces both in build/.
+set(CPACK_PACKAGE_NAME "sysbar-indicator")
+set(CPACK_PACKAGE_VENDOR "devm75")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+    "Network, RAM, GPU, power and disk metrics in the GNOME top bar")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/devm75/sysbar-indicator")
+set(CPACK_PACKAGE_CONTACT "devm75 <bhardwaj1206409@gmail.com>")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_FILE_NAME
+    "sysbar-indicator-${PROJECT_VERSION}-${CMAKE_SYSTEM_PROCESSOR}")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+set(CPACK_GENERATOR "TGZ;DEB")
+
+set(CPACK_DEBIAN_PACKAGE_NAME "sysbar-indicator")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "devm75 <bhardwaj1206409@gmail.com>")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS
+    "libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libglib2.0-0t64 | libglib2.0-0")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "gnome-shell-extension-appindicator")
+
+include(CPack)
 
