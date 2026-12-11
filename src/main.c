@@ -116,21 +116,6 @@ static const gchar *pick_icon(void)
     return "dialog-information";
 }
 
-/* First filesystem that statvfs() could read, or NULL. */
-static const SysbarDisk *first_available_disk(const SysbarStats *st)
-{
-    guint i;
-
-    for (i = 0; i < st->disks->len; i++) {
-        const SysbarDisk *disk = g_ptr_array_index(st->disks, i);
-
-        if (disk->available)
-            return disk;
-    }
-
-    return NULL;
-}
-
 /* ------------------------------------------------------------------------ */
 /* Text rendering                                                           */
 /* ------------------------------------------------------------------------ */
@@ -199,15 +184,26 @@ static gchar *build_label(const SysbarStats *st)
         break;
     }
 
-    /* 6) storage (first readable mount) */
+    /* 6) storage: sum of every readable mount (all detected drives) */
     {
-        const SysbarDisk *disk = first_available_disk(st);
+        guint64 total = 0;
+        guint64 used  = 0;
+        guint   i;
 
-        if (disk != NULL) {
-            sysbar_fmt_gb(disk->used_bytes, b1, sizeof b1);
-            sysbar_fmt_gb(disk->total_bytes, b2, sizeof b2);
+        for (i = 0; i < st->disks->len; i++) {
+            const SysbarDisk *disk = g_ptr_array_index(st->disks, i);
+
+            if (!disk->available)
+                continue;
+            total += disk->total_bytes;
+            used  += disk->used_bytes;
+        }
+
+        if (total > 0) {
+            sysbar_fmt_gb(used, b1, sizeof b1);
+            sysbar_fmt_gb(total, b2, sizeof b2);
             g_string_append_printf(s, SYSBAR_LABEL_SEP "DSK %s/%sG %.0f%%",
-                                   b1, b2, disk->percent_used);
+                                   b1, b2, (double) used * 100.0 / (double) total);
         } else {
             g_string_append(s, SYSBAR_LABEL_SEP "DSK N/A");
         }
@@ -274,8 +270,13 @@ static gchar *build_details(const SysbarStats *st)
 
     /* gpu */
     if (st->gpu.available) {
-        g_string_append_printf(s, "GPU: %.1f%% busy (source: %s)\n", st->gpu.percent,
-                               st->gpu.source != NULL ? st->gpu.source : "unknown");
+        if (st->gpu.count > 1)
+            g_string_append_printf(s, "GPU: %.1f%% busy across %u GPUs (source: %s)\n",
+                                   st->gpu.percent, st->gpu.count,
+                                   st->gpu.source != NULL ? st->gpu.source : "unknown");
+        else
+            g_string_append_printf(s, "GPU: %.1f%% busy (source: %s)\n", st->gpu.percent,
+                                   st->gpu.source != NULL ? st->gpu.source : "unknown");
     } else {
         g_string_append(s, "GPU: N/A (no NVML, nvidia-smi, amdgpu or i915 source)\n");
     }
@@ -286,7 +287,7 @@ static gchar *build_details(const SysbarStats *st)
 
     /* storage */
     if (st->disks->len == 0)
-        g_string_append(s, "Disk: N/A (no mount configured)\n");
+        g_string_append(s, "Disk: N/A (no storage found)\n");
 
     for (i = 0; i < st->disks->len; i++) {
         const SysbarDisk *disk = g_ptr_array_index(st->disks, i);
@@ -387,7 +388,7 @@ static void usage(const gchar *prog)
             "\n"
             "Options:\n"
             "  --iface NAME|all   network interface to sample (default: auto)\n"
-            "  --mounts LIST      comma separated mount points (default: \"%s\")\n"
+            "  --mounts LIST      storage mounts, or \"auto\" to detect all drives (default: \"%s\")\n"
             "  --once             print a single snapshot and exit (no GUI)\n"
             "  --debug            verbose diagnostics on stderr\n"
             "  --version, -V      print version and exit\n"

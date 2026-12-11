@@ -875,25 +875,29 @@ static void update_cpu(SysbarStats *st)
 
 typedef struct {
     gboolean     have_util;
-    double       util;
+    double       util;      /* averaged across GPUs, 0..100            */
     gboolean     have_watts;
-    double       watts;
-    const gchar *source;   /* static string describing the winning source */
+    double       watts;     /* summed across GPUs (total draw)         */
+    guint        count;     /* number of GPUs this sample covers       */
+    const gchar *source;    /* static string describing the winning source */
 } GpuSample;
 
 #ifdef HAVE_NVML
-/* Query GPU 0 through NVML. Initialisation is attempted exactly once; the
- * handle lives for the rest of the process (no nvmlShutdown: the kernel
- * reclaims everything at exit). */
+/* Query every GPU through NVML. Initialisation is attempted exactly once; no
+ * nvmlShutdown() is called because the kernel reclaims everything at exit.
+ * Utilisation is averaged and power summed across all devices. */
 static gboolean gpu_via_nvml(SysbarStats *st, GpuSample *out)
 {
-    static gboolean     tried = FALSE;
-    static gboolean     usable = FALSE;
-    static nvmlDevice_t device = NULL;
+    static gboolean tried = FALSE;
+    static gboolean usable = FALSE;
 
-    nvmlUtilization_t    util;
-    unsigned int         milliwatts = 0;
-    nvmlReturn_t         rc;
+    nvmlReturn_t   rc;
+    unsigned int   count = 0;
+    unsigned int   i;
+    guint64        util_sum = 0;    /* sum of gpu percentages            */
+    guint64        mwatts_sum = 0;  /* sum of power usage in milliwatts   */
+    guint          n_util = 0;
+    guint          n_watts = 0;
 
     if (!tried) {
         tried = TRUE;
@@ -901,8 +905,6 @@ static gboolean gpu_via_nvml(SysbarStats *st, GpuSample *out)
         rc = nvmlInit_v2();
         if (rc != NVML_SUCCESS) {
             sdbg(st, "nvmlInit_v2() failed (rc=%d)", (int) rc);
-        } else if (nvmlDeviceGetHandleByIndex_v2(0, &device) != NVML_SUCCESS) {
-            sdbg(st, "NVML found no device 0");
         } else {
             usable = TRUE;
         }
@@ -911,18 +913,42 @@ static gboolean gpu_via_nvml(SysbarStats *st, GpuSample *out)
     if (!usable)
         return FALSE;
 
-    if (nvmlDeviceGetUtilizationRates(device, &util) == NVML_SUCCESS) {
-        out->have_util = TRUE;
-        out->util = (double) util.gpu;
-    }
-
-    if (nvmlDeviceGetPowerUsage(device, &milliwatts) == NVML_SUCCESS) {
-        out->have_watts = TRUE;
-        out->watts = (double) milliwatts / 1000.0;   /* mW -> W */
-    }
-
-    if (!out->have_util && !out->have_watts)
+    if (nvmlDeviceGetCount_v2(&count) != NVML_SUCCESS || count == 0)
         return FALSE;
+
+    for (i = 0; i < count; i++) {
+        nvmlDevice_t      device;
+        nvmlUtilization_t util;
+        unsigned int      milliwatts = 0;
+
+        if (nvmlDeviceGetHandleByIndex_v2(i, &device) != NVML_SUCCESS)
+            continue;
+
+        if (nvmlDeviceGetUtilizationRates(device, &util) == NVML_SUCCESS) {
+            util_sum += util.gpu;
+            n_util++;
+        }
+
+        if (nvmlDeviceGetPowerUsage(device, &milliwatts) == NVML_SUCCESS) {
+            mwatts_sum += milliwatts;
+            n_watts++;
+        }
+    }
+
+    if (n_util == 0 && n_watts == 0)
+        return FALSE;
+
+    out->count = MAX(n_util, n_watts);
+
+    if (n_util > 0) {
+        out->have_util = TRUE;
+        out->util = (double) util_sum / (double) n_util;
+    }
+
+    if (n_watts > 0) {
+        out->have_watts = TRUE;
+        out->watts = (double) mwatts_sum / 1000.0;   /* mW -> W */
+    }
 
     out->source = "NVML";
     return TRUE;
@@ -942,6 +968,10 @@ static gboolean gpu_via_nvidia_smi(SysbarStats *st, GpuSample *out)
     gchar    line[256];
     gboolean got = FALSE;
     gint     rc;
+    guint    n_util = 0;
+    guint    n_watts = 0;
+    double   util_sum = 0.0;
+    double   watts_sum = 0.0;
 
     if (st->smi_missing) {
         if (st->smi_cooldown > 0) {
@@ -958,7 +988,8 @@ static gboolean gpu_via_nvidia_smi(SysbarStats *st, GpuSample *out)
         return FALSE;
     }
 
-    if (fgets(line, sizeof line, fp) != NULL) {
+    /* nvidia-smi prints one CSV line per GPU; aggregate them all. */
+    while (fgets(line, sizeof line, fp) != NULL) {
         gchar *save = NULL;
         gchar *util_tok = strtok_r(line, ",", &save);
         gchar *power_tok = strtok_r(NULL, ",", &save);
@@ -970,8 +1001,8 @@ static gboolean gpu_via_nvidia_smi(SysbarStats *st, GpuSample *out)
 
             /* "[N/A]" and other non-numeric output is rejected here. */
             if (end != txt && *end == '\0' && v >= 0.0) {
-                out->have_util = TRUE;
-                out->util = (v > 100.0) ? 100.0 : v;
+                util_sum += (v > 100.0) ? 100.0 : v;
+                n_util++;
             }
         }
 
@@ -981,15 +1012,15 @@ static gboolean gpu_via_nvidia_smi(SysbarStats *st, GpuSample *out)
             double  v = strtod(txt, &end);
 
             if (end != txt && *end == '\0' && v >= 0.0) {
-                out->have_watts = TRUE;
-                out->watts = v;
+                watts_sum += v;
+                n_watts++;
             }
         }
-
-        got = out->have_util || out->have_watts;
     }
 
     rc = pclose(fp);
+
+    got = (n_util > 0) || (n_watts > 0);
 
     if (!got) {
         st->smi_missing = TRUE;
@@ -999,16 +1030,32 @@ static gboolean gpu_via_nvidia_smi(SysbarStats *st, GpuSample *out)
         return FALSE;
     }
 
+    out->count = MAX(n_util, n_watts);
+
+    if (n_util > 0) {
+        out->have_util = TRUE;
+        out->util = util_sum / (double) n_util;
+    }
+
+    if (n_watts > 0) {
+        out->have_watts = TRUE;
+        out->watts = watts_sum;
+    }
+
     out->source = "nvidia-smi";
     return TRUE;
 }
 
-/* amdgpu sysfs: gpu_busy_percent plus hwmon/hwmonX/power1_average (microwatts). */
+/* amdgpu sysfs: gpu_busy_percent plus hwmon/hwmonX/power1_average (microwatts).
+ * Every AMD card is scanned and combined (utilisation averaged, power summed). */
 static gboolean gpu_via_amdgpu(GpuSample *out)
 {
     GDir        *dir;
     const gchar *name;
-    gboolean     found = FALSE;
+    guint64      util_sum = 0;
+    guint64      watts_uw_sum = 0;
+    guint        n_util = 0;
+    guint        n_watts = 0;
 
     dir = g_dir_open("/sys/class/drm", 0, NULL);
     if (dir == NULL)
@@ -1024,19 +1071,19 @@ static gboolean gpu_via_amdgpu(GpuSample *out)
 
         devdir = g_build_filename("/sys/class/drm", name, "device", NULL);
 
-        if (!out->have_util) {
-            path = g_build_filename(devdir, "gpu_busy_percent", NULL);
-            if (read_u64(path, &v)) {
-                out->have_util = TRUE;
-                out->util = (v > 100) ? 100.0 : (double) v;
-                found = TRUE;
-            }
-            g_free(path);
+        /* utilisation — cards without amdgpu (e.g. i915) fail the read here */
+        path = g_build_filename(devdir, "gpu_busy_percent", NULL);
+        if (read_u64(path, &v)) {
+            util_sum += (v > 100) ? 100 : v;
+            n_util++;
         }
+        g_free(path);
 
-        if (!out->have_watts) {
-            gchar *hwmon_dir = g_build_filename(devdir, "hwmon", NULL);
-            GDir  *hd = g_dir_open(hwmon_dir, 0, NULL);
+        /* power — first hwmon power1_average under this card */
+        {
+            gchar   *hwmon_dir = g_build_filename(devdir, "hwmon", NULL);
+            GDir    *hd = g_dir_open(hwmon_dir, 0, NULL);
+            gboolean got_watts = FALSE;
 
             if (hd != NULL) {
                 const gchar *h;
@@ -1047,13 +1094,13 @@ static gboolean gpu_via_amdgpu(GpuSample *out)
 
                     path = g_build_filename(hwmon_dir, h, "power1_average", NULL);
                     if (read_u64(path, &v)) {
-                        out->have_watts = TRUE;
-                        out->watts = (double) v / 1e6;   /* uW -> W */
-                        found = TRUE;
+                        watts_uw_sum += v;
+                        n_watts++;
+                        got_watts = TRUE;
                     }
                     g_free(path);
 
-                    if (out->have_watts)
+                    if (got_watts)
                         break;
                 }
                 g_dir_close(hd);
@@ -1062,21 +1109,31 @@ static gboolean gpu_via_amdgpu(GpuSample *out)
         }
 
         g_free(devdir);
-
-        if (out->have_util && out->have_watts)
-            break;
     }
 
     g_dir_close(dir);
 
-    if (found)
-        out->source = "amdgpu sysfs";
+    if (n_util == 0 && n_watts == 0)
+        return FALSE;
 
-    return found;
+    out->count = MAX(n_util, n_watts);
+
+    if (n_util > 0) {
+        out->have_util = TRUE;
+        out->util = (double) util_sum / (double) n_util;
+    }
+
+    if (n_watts > 0) {
+        out->have_watts = TRUE;
+        out->watts = (double) watts_uw_sum / 1e6;   /* uW -> W */
+    }
+
+    out->source = "amdgpu sysfs";
+    return TRUE;
 }
 
 /* Intel i915 / Xe: utilisation approximated by current vs. maximum GT
- * frequency (Intel exposes no gpu_busy_percent). */
+ * frequency (Intel exposes no gpu_busy_percent). Averaged across cards. */
 static gboolean gpu_via_intel(GpuSample *out)
 {
     static const gchar *const pairs[][2] = {
@@ -1087,7 +1144,8 @@ static gboolean gpu_via_intel(GpuSample *out)
 
     GDir        *dir;
     const gchar *name;
-    gboolean     found = FALSE;
+    double       pct_sum = 0.0;
+    guint        n_found = 0;
 
     if (out->have_util)
         return FALSE;
@@ -1096,16 +1154,17 @@ static gboolean gpu_via_intel(GpuSample *out)
     if (dir == NULL)
         return FALSE;
 
-    while ((name = g_dir_read_name(dir)) != NULL && !found) {
-        gchar *base;
-        guint  p;
+    while ((name = g_dir_read_name(dir)) != NULL) {
+        gchar    *base;
+        guint     p;
+        gboolean  got = FALSE;
 
         if (!is_card_name(name))
             continue;
 
         base = g_build_filename("/sys/class/drm", name, NULL);
 
-        for (p = 0; p < (guint) G_N_ELEMENTS(pairs); p++) {
+        for (p = 0; p < (guint) G_N_ELEMENTS(pairs) && !got; p++) {
             gchar  *act_path = g_build_filename(base, pairs[p][0], NULL);
             gchar  *max_path = g_build_filename(base, pairs[p][1], NULL);
             guint64 act = 0;
@@ -1115,24 +1174,28 @@ static gboolean gpu_via_intel(GpuSample *out)
                 freq_max > 0) {
                 double pct = (double) act * 100.0 / (double) freq_max;
 
-                out->have_util = TRUE;
-                out->util = (pct > 100.0) ? 100.0 : pct;
-                out->source = "i915 sysfs";
-                found = TRUE;
+                pct_sum += (pct > 100.0) ? 100.0 : pct;
+                n_found++;
+                got = TRUE;
             }
 
             g_free(act_path);
             g_free(max_path);
-
-            if (found)
-                break;
         }
 
         g_free(base);
     }
 
     g_dir_close(dir);
-    return found;
+
+    if (n_found == 0)
+        return FALSE;
+
+    out->have_util = TRUE;
+    out->util = pct_sum / (double) n_found;
+    out->count = n_found;
+    out->source = "i915 sysfs";
+    return TRUE;
 }
 
 static void update_gpu(SysbarStats *st)
@@ -1159,6 +1222,7 @@ static void update_gpu(SysbarStats *st)
     st->gpu.source = (sample.source != NULL) ? g_strdup(sample.source) : NULL;
     st->gpu.available = sample.have_util;
     st->gpu.percent = sample.have_util ? sample.util : 0.0;
+    st->gpu.count = sample.count;
 
     st->gpu_watts_valid = sample.have_watts;
     st->gpu_watts = sample.have_watts ? sample.watts : 0.0;
@@ -1511,6 +1575,116 @@ static void free_disk(gpointer data)
     g_free(disk);
 }
 
+/* statvfs() one mount point and append the result to st->disks. */
+static void storage_add_mount(SysbarStats *st, const gchar *mount)
+{
+    SysbarDisk      *disk;
+    struct statvfs   vfs;
+    guint64          frsize;
+
+    disk = g_new0(SysbarDisk, 1);
+    disk->mount = g_strdup(mount);
+
+    if (statvfs(mount, &vfs) == 0 && vfs.f_blocks > 0) {
+        /* f_frsize is the fragment size; f_bsize is the fallback. */
+        frsize = (vfs.f_frsize != 0) ? (guint64) vfs.f_frsize
+                                     : (guint64) vfs.f_bsize;
+
+        disk->total_bytes = (guint64) vfs.f_blocks * frsize;
+        disk->free_bytes  = (guint64) vfs.f_bfree * frsize;
+        disk->avail_bytes = (guint64) vfs.f_bavail * frsize;
+        disk->used_bytes  = (disk->total_bytes > disk->free_bytes)
+                                ? disk->total_bytes - disk->free_bytes : 0;
+
+        if (disk->total_bytes > 0) {
+            disk->percent_used  = (double) disk->used_bytes * 100.0 /
+                                  (double) disk->total_bytes;
+            disk->percent_avail = (double) disk->avail_bytes * 100.0 /
+                                  (double) disk->total_bytes;
+        }
+        disk->available = TRUE;
+    } else {
+        sdbg(st, "statvfs('%s') failed, showing DSK N/A", mount);
+        disk->available = FALSE;
+    }
+
+    g_ptr_array_add(st->disks, disk);
+}
+
+/* TRUE when a /proc/mounts entry is a real, local block device. Virtual
+ * filesystems (proc, sysfs, tmpfs, overlay, ...) and network filesystems
+ * (nfs, cifs, ...) never carry a "/dev/" source here; snap's loop-mounted
+ * squashfs uses /dev/loop and is skipped explicitly. */
+static gboolean mount_is_storage_device(const gchar *device, const gchar *fstype)
+{
+    static const gchar *const non_storage_fs[] = {
+        "squashfs", "iso9660", "udf", "swap"
+    };
+    guint i;
+
+    if (device == NULL || fstype == NULL)
+        return FALSE;
+
+    if (!g_str_has_prefix(device, "/dev/"))
+        return FALSE;
+
+    /* Loop mounts (snap images, ISO files) are not physical drives. */
+    if (g_str_has_prefix(device, "/dev/loop"))
+        return FALSE;
+
+    for (i = 0; i < G_N_ELEMENTS(non_storage_fs); i++) {
+        if (g_ascii_strcasecmp(fstype, non_storage_fs[i]) == 0)
+            return FALSE;
+    }
+
+    return TRUE;
+}
+
+/* Auto-discover every mounted physical device from /proc/mounts, one entry per
+ * device (bind mounts and btrfs subvolumes share a device and are deduped). */
+static void storage_auto(SysbarStats *st)
+{
+    gchar      *contents;
+    gchar     **lines;
+    GHashTable *seen;
+    gint        i;
+
+    contents = slurp_file("/proc/mounts");
+    if (contents == NULL) {
+        sdbg(st, "cannot read /proc/mounts (storage N/A)");
+        return;
+    }
+
+    seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    lines = g_strsplit(contents, "\n", -1);
+
+    for (i = 0; lines[i] != NULL; i++) {
+        gchar  *line = g_strstrip(lines[i]);
+        gchar **fields;
+
+        if (*line == '\0')
+            continue;
+
+        /* /proc/mounts fields are separated by a single space and never
+         * contain one (mount points with spaces arrive as \040 escapes):
+         *   device mountpoint fstype options freq passno */
+        fields = g_strsplit(line, " ", -1);
+        if (fields[0] != NULL && fields[1] != NULL && fields[2] != NULL &&
+            mount_is_storage_device(fields[0], fields[2]) &&
+            !g_hash_table_contains(seen, fields[0])) {
+            g_hash_table_add(seen, g_strdup(fields[0]));
+            storage_add_mount(st, fields[1]);
+        }
+        g_strfreev(fields);
+    }
+
+    g_strfreev(lines);
+    g_free(contents);
+    g_hash_table_destroy(seen);
+
+    sdbg(st, "storage auto: %u physical block device(s)", st->disks->len);
+}
+
 static void update_storage(SysbarStats *st)
 {
     gchar **paths;
@@ -1522,44 +1696,22 @@ static void update_storage(SysbarStats *st)
     if (st->mounts == NULL)
         return;
 
+    /* "auto" (the default) discovers every mounted block device instead of a
+     * hard-coded list, so extra drives are picked up without configuration. */
+    if (g_ascii_strcasecmp(st->mounts, "auto") == 0) {
+        storage_auto(st);
+        return;
+    }
+
     paths = g_strsplit(st->mounts, ",", -1);
 
     for (i = 0; paths[i] != NULL; i++) {
-        gchar         *mount = g_strstrip(paths[i]);
-        SysbarDisk    *disk;
-        struct statvfs vfs;
-        guint64        frsize;
+        gchar *mount = g_strstrip(paths[i]);
 
         if (*mount == '\0')
             continue;
 
-        disk = g_new0(SysbarDisk, 1);
-        disk->mount = g_strdup(mount);
-
-        if (statvfs(mount, &vfs) == 0 && vfs.f_blocks > 0) {
-            /* f_frsize is the fragment size; f_bsize is the fallback. */
-            frsize = (vfs.f_frsize != 0) ? (guint64) vfs.f_frsize
-                                         : (guint64) vfs.f_bsize;
-
-            disk->total_bytes = (guint64) vfs.f_blocks * frsize;
-            disk->free_bytes  = (guint64) vfs.f_bfree * frsize;
-            disk->avail_bytes = (guint64) vfs.f_bavail * frsize;
-            disk->used_bytes  = (disk->total_bytes > disk->free_bytes)
-                                    ? disk->total_bytes - disk->free_bytes : 0;
-
-            if (disk->total_bytes > 0) {
-                disk->percent_used  = (double) disk->used_bytes * 100.0 /
-                                      (double) disk->total_bytes;
-                disk->percent_avail = (double) disk->avail_bytes * 100.0 /
-                                      (double) disk->total_bytes;
-            }
-            disk->available = TRUE;
-        } else {
-            sdbg(st, "statvfs('%s') failed, showing DSK N/A", mount);
-            disk->available = FALSE;
-        }
-
-        g_ptr_array_add(st->disks, disk);
+        storage_add_mount(st, mount);
     }
 
     g_strfreev(paths);

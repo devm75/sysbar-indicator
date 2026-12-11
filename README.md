@@ -15,10 +15,11 @@ runs `statvfs()` once per second.
 * **CPU** — load percent from `/proc/stat` and die temperature from
   `coretemp`/`k10temp` (hwmon) or the thermal zones; `CPU 23% 48°C`, or
   `CPU 23%` when no sensor answers, or `CPU N/A`
-* **GPU** — percent busy (NVIDIA NVML → `nvidia-smi` → amdgpu → i915/Xe → `N/A`)
+* **GPU** — percent busy (NVIDIA NVML → `nvidia-smi` → amdgpu → i915/Xe → `N/A`),
+  averaged across every GPU; GPU power is summed across every GPU
 * **Power** — watts drawn (CPU RAPL + GPU power → battery fallback → `N/A`)
-* **Storage** — used/total in GB + percent via `statvfs()` (default `/`,
-  configurable list)
+* **Storage** — used/total in GB + percent via `statvfs()` (auto-detects every
+  mounted local drive; configurable list)
 
 Every source degrades gracefully: if something is missing, unreadable or
 root-only, the field shows `N/A` and the process keeps running.
@@ -188,6 +189,12 @@ Tried in this order, first hit wins:
 | Intel **i915/Xe** sysfs | `gt_cur_freq_mhz` / `gt_RP0_freq_mhz`, or `tile0/gt0/freq0/act_freq` / `max_freq` | – | utilisation is approximated by GT clock; Intel has no `gpu_busy_percent` |
 | none | `GPU N/A` | – | still runs |
 
+Each source scans **all** GPUs of its kind and combines them: the busy
+percentage is the average across every GPU, power is the sum of every GPU's
+draw, and the tooltip/menu reports the GPU count when more than one is present.
+RAM needs no equivalent step — `/proc/meminfo` already reports the whole
+system's installed memory, so it is always automatically detected.
+
 ### CPU load and temperature
 
 Load is the aggregate `cpu` line of `/proc/stat`: `percent = Δ(busy) / Δ(total)`,
@@ -255,10 +262,12 @@ cmake -B build -DSYSBAR_NET_IFACE=wlp8s0 -DSYSBAR_STORAGE_MOUNTS="/,/home"
   `--iface all` forces the aggregate. `lo` is always skipped, deltas are
   clamped so counter resets never produce negative rates, and the very first
   sample shows `--`.
-* **Storage mounts** (`--mounts`, default `/`): comma-separated list, each one
-  `statvfs()`-ed; the first readable mount is shown in the bar, all of them in
-  the tooltip/menu. Nonexistent or unmounted paths are skipped (`DSK N/A`) —
-  no warning spam.
+* **Storage mounts** (`--mounts`, default `auto`): by default every mounted
+  local block device is discovered from `/proc/mounts` (virtual, network and
+  snap loop mounts are skipped, and one entry per device is kept) and their
+  totals are summed in the bar; the tooltip/menu still lists each one. Pass a
+  comma-separated list of mount points to report exactly those instead.
+  Nonexistent or unmounted paths are skipped (`DSK N/A`) — no warning spam.
   `G` means GiB (1024³, the `df -h` convention).
 
 ## 9. What the label contains
@@ -278,7 +287,7 @@ in the top bar:
 | `CPU % °C` | busy jiffies from `/proc/stat` + hottest CPU sensor | `CPU 23%` without a sensor, `CPU N/A` on the first tick |
 | `GPU %` | GPU busy | `GPU N/A` |
 | `PWR ~W` / `BAT % W` | CPU+GPU estimate, or battery power | `PWR N/A` |
-| `DSK used/totalG %` | first readable mount | `DSK N/A` |
+| `DSK used/totalG %` | sum of all detected drives | `DSK N/A` |
 
 The separator lives in exactly one place — `#define SYSBAR_LABEL_SEP "  |  "`
 in `src/main.c` — and `SYSBAR_LABEL_GUIDE` is assembled from the same macro, so
@@ -340,7 +349,7 @@ Symptom → cause:
   that is what the driver reports, not a bug here.
 * *`PWR N/A`* — RAPL is root-only and there is no GPU power sensor nor a
   battery.
-* *`DSK N/A`* — the configured mount does not exist in this namespace
+* *`DSK N/A`* — no mounted local block device was found in this namespace
   (e.g. a flatpak/snap sandbox or an unmounted `/mnt/models`).
 * *Build fails on `app_indicator_set_*`* — either the `-dev` package is
   missing or a different pkg-config name is used; the CMake file already

@@ -13,9 +13,9 @@ description: |
 
   * Network: download/upload rate from /proc/net/dev (auto-detected interface)
   * RAM: used/total and percent from /proc/meminfo
-  * GPU: NVML, nvidia-smi, amdgpu or i915/Xe sysfs; "GPU N/A" when unavailable
+  * GPU: NVML, nvidia-smi, amdgpu or i915/Xe sysfs (all GPUs; "GPU N/A" when none)
   * Power: CPU RAPL + GPU power, or battery telemetry; "PWR N/A" otherwise
-  * Storage: statvfs() for one or more mounts (default "/")
+  * Storage: statvfs() for one or more mounts (default: auto-detect drives)
 
   No root at runtime, no network access, no telemetry: it only reads /proc,
   /sys and filesystem statistics once per second.

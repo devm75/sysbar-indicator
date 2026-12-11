@@ -27,9 +27,12 @@
 #define NET_IFACE ""
 #endif
 
-/* Comma separated list of mount points whose usage is reported. */
+/* Which filesystems are reported. "auto" (the default) discovers every mounted
+ * local block device from /proc/mounts, so additional drives are picked up
+ * without configuration; any other value is a comma-separated list of mount
+ * points to statvfs(). */
 #ifndef STORAGE_MOUNTS
-#define STORAGE_MOUNTS "/"
+#define STORAGE_MOUNTS "auto"
 #endif
 
 /* sysfs roots used by the CPU temperature collector. Overridable so the
@@ -64,7 +67,9 @@ typedef struct {
     gchar   *iface;       /* interface name, "ALL", or NULL         */
 } SysbarNet;
 
-/* RAM usage. */
+/* RAM usage. MemTotal / MemAvailable already cover every installed memory
+ * module, so this is always the whole machine: no per-DIMM enumeration is
+ * needed or even possible. */
 typedef struct {
     gboolean available;
     guint64  total_kb;
@@ -87,10 +92,11 @@ typedef struct {
     gchar   *temp_source;  /* "k10temp Tctl", "thermal_zone0 (cpu)",… */
 } SysbarCpu;
 
-/* GPU utilisation. */
+/* GPU utilisation, averaged across every GPU the winning source reports. */
 typedef struct {
     gboolean available;
-    double   percent;      /* 0..100                                 */
+    double   percent;      /* 0..100, averaged across all GPUs       */
+    guint    count;        /* number of GPUs the sample covers        */
     gchar   *source;       /* "NVML", "nvidia-smi", "amdgpu", ...    */
 } SysbarGpu;
 

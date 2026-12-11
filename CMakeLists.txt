@@ -56,8 +56,8 @@ if(NOT SYSBAR_NET_IFACE STREQUAL "")
     target_compile_definitions(sysbar-indicator PRIVATE NET_IFACE="${SYSBAR_NET_IFACE}")
 endif()
 
-set(SYSBAR_STORAGE_MOUNTS "/" CACHE STRING
-    "Comma separated mount list baked into the binary")
+set(SYSBAR_STORAGE_MOUNTS "auto" CACHE STRING
+    "Storage mounts baked into the binary (\"auto\" = detect all block devices)")
 if(NOT SYSBAR_STORAGE_MOUNTS STREQUAL "")
     target_compile_definitions(sysbar-indicator PRIVATE STORAGE_MOUNTS="${SYSBAR_STORAGE_MOUNTS}")
 endif()
