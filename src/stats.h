@@ -218,6 +218,10 @@ const gchar *sysbar_fmt_rate(double bps, gboolean compact, gchar *buf, gsize buf
 /* Size in GiB without the unit: "6.2" or "465". */
 const gchar *sysbar_fmt_gb(guint64 bytes, gchar *buf, gsize buflen);
 
+/* Size with its unit, in GiB or TiB: "465G", "0.5T", "2.2T". Pass tib=TRUE to
+ * force TiB, FALSE for GiB. */
+const gchar *sysbar_fmt_size(guint64 bytes, gboolean tib, gchar *buf, gsize buflen);
+
 /* Wattage: approximate=TRUE -> "~180W", else "12.3W". */
 const gchar *sysbar_fmt_watts(double watts, gboolean approximate, gchar *buf, gsize buflen);
 

@@ -193,6 +193,28 @@ const gchar *sysbar_fmt_gb(guint64 bytes, gchar *buf, gsize buflen)
     return buf;
 }
 
+/* Size in GiB or TiB *with* its unit for the compact label: "465G", "0.5T",
+ * "2.2T". `tib` selects the unit; one decimal below 10, integer above. */
+const gchar *sysbar_fmt_size(guint64 bytes, gboolean tib, gchar *buf, gsize buflen)
+{
+    double       v = (double) bytes / SYSBAR_GIB;
+    const gchar *u = "G";
+
+    if (tib) {
+        v /= 1024.0;
+        u = "T";
+    }
+
+    if (v >= 10.0)
+        g_snprintf(buf, buflen, "%.0f%s", v, u);
+    else if (v > 0.0)
+        g_snprintf(buf, buflen, "%.1f%s", v, u);
+    else
+        g_snprintf(buf, buflen, "0%s", u);
+
+    return buf;
+}
+
 const gchar *sysbar_fmt_watts(double watts, gboolean approximate, gchar *buf, gsize buflen)
 {
     double v = (watts > 0.0) ? watts : 0.0;

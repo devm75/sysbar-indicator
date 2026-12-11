@@ -268,7 +268,8 @@ cmake -B build -DSYSBAR_NET_IFACE=wlp8s0 -DSYSBAR_STORAGE_MOUNTS="/,/home"
   totals are summed in the bar; the tooltip/menu still lists each one. Pass a
   comma-separated list of mount points to report exactly those instead.
   Nonexistent or unmounted paths are skipped (`DSK N/A`) — no warning spam.
-  `G` means GiB (1024³, the `df -h` convention).
+  Units are `G` = GiB (1024³) and, from 1000 GiB upward, `T` = TiB, so a large
+  disk shows `0.5T/2.2T` instead of `543G/2290G` (both numbers share one unit).
 
 ## 9. What the label contains
 
@@ -287,7 +288,7 @@ in the top bar:
 | `CPU % °C` | busy jiffies from `/proc/stat` + hottest CPU sensor | `CPU 23%` without a sensor, `CPU N/A` on the first tick |
 | `GPU %` | GPU busy | `GPU N/A` |
 | `PWR ~W` / `BAT % W` | CPU+GPU estimate, or battery power | `PWR N/A` |
-| `DSK used/totalG %` | sum of all detected drives | `DSK N/A` |
+| `DSK used/total %` | sum of all detected drives (GiB, TiB past 1000 GiB) | `DSK N/A` |
 
 The separator lives in exactly one place — `#define SYSBAR_LABEL_SEP "  |  "`
 in `src/main.c` — and `SYSBAR_LABEL_GUIDE` is assembled from the same macro, so

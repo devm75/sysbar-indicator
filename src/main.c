@@ -200,9 +200,11 @@ static gchar *build_label(const SysbarStats *st)
         }
 
         if (total > 0) {
-            sysbar_fmt_gb(used, b1, sizeof b1);
-            sysbar_fmt_gb(total, b2, sizeof b2);
-            g_string_append_printf(s, SYSBAR_LABEL_SEP "DSK %s/%sG %.0f%%",
+            gboolean tib = ((double) total / SYSBAR_GIB) >= 1000.0;
+
+            sysbar_fmt_size(used, tib, b1, sizeof b1);
+            sysbar_fmt_size(total, tib, b2, sizeof b2);
+            g_string_append_printf(s, SYSBAR_LABEL_SEP "DSK %s/%s %.0f%%",
                                    b1, b2, (double) used * 100.0 / (double) total);
         } else {
             g_string_append(s, SYSBAR_LABEL_SEP "DSK N/A");
